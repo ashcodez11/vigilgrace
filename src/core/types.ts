@@ -11,7 +11,6 @@ export type SosStatus =
   | 'countdown'
   | 'sending'
   | 'retrying'
-  | 'awaiting-confirmation'
   | 'delivered'
   | 'failed'
   | 'cancelled';
@@ -24,7 +23,15 @@ export type DeliveryState =
   | 'sent'
   | 'delivered'
   | 'failed'
-  | 'simulated';
+  | 'simulated'
+  /**
+   * The provider never answered (timeout) or answered ambiguously. The message
+   * may or may not have gone out, so this is NOT `failed` and the app must not
+   * retry it automatically — a duplicate emergency SMS is worse than an
+   * unconfirmed one. Settle it with the provider's own record (the phone's sent
+   * folder, or /delivery/status after a receipt).
+   */
+  | 'outcome_unknown';
 
 export interface EmergencyContact {
   id: string;
@@ -35,6 +42,12 @@ export interface EmergencyContact {
   verified: boolean;
   verifyRequestedAt?: string;
   createdAt: string;
+  /**
+   * 1-based escalation order (1 = called first). Saved on the server so it
+   * survives a restart and a sign-in on another device. Absent on contacts
+   * created before ordering existed; the app then uses list order.
+   */
+  priority?: number;
 }
 
 export interface ContactSeed {
@@ -48,7 +61,14 @@ export interface GeoLocationFix {
   longitude: number;
   accuracyMeters: number | null;
   altitudeMeters: number | null;
+  /** Milliseconds since epoch, when the fix was taken (not when it was read). */
   timestamp: number;
+  /**
+   * `fresh` = read from GPS during this alert. `last-known` = the OS cached fix,
+   * which may be minutes old; an alert must say so instead of presenting it as
+   * the user's current position.
+   */
+  source?: 'fresh' | 'last-known';
 }
 
 export interface EmergencyAlertPayload {
@@ -69,6 +89,12 @@ export interface ContactDeliveryResult {
   channel: DeliveryChannel;
   state: DeliveryState;
   detail?: string;
+  /**
+   * Provider/carrier reference proving the provider accepted the message.
+   * Its presence is what may justify `delivered`; absent it, the strongest
+   * honest claim is `provider_accepted`.
+   */
+  providerRef?: string | null;
 }
 
 export interface AlertDeliveryReport {

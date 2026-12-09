@@ -108,8 +108,24 @@ export function aeadDecrypt(
   return gcm(key, nonce, aad).decrypt(ciphertext);
 }
 
-export function sign(message: Uint8Array, secretKey: Uint8Array): Uint8Array {
-  return ml_dsa65.sign(message, secretKey);
+/**
+ * Fresh entropy required by FIPS 204's hedged (randomized) signing variant.
+ * noble draws it from `globalThis.crypto.getRandomValues` when no entropy is
+ * supplied — a global Hermes does not provide, which made every signature throw
+ * "crypto.getRandomValues must be defined" on device while passing under Node.
+ * Taking it from the injected source keeps the same hedged signature scheme and
+ * removes the dependency on a runtime global.
+ */
+export const SIGN_ENTROPY_BYTES = ml_dsa65.lengths.signRand ?? 32;
+
+export function sign(
+  message: Uint8Array,
+  secretKey: Uint8Array,
+  random: RandomSource,
+): Uint8Array {
+  return ml_dsa65.sign(message, secretKey, {
+    extraEntropy: random(SIGN_ENTROPY_BYTES),
+  });
 }
 
 export function verify(

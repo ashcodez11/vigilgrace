@@ -11,7 +11,7 @@
  * user's ML-DSA key (see signEvidenceRecord below).
  */
 
-import { fromBase64, toBase64, utf8Encode } from '../crypto/bytes';
+import { fromBase64, toBase64, utf8Encode, type RandomSource } from '../crypto/bytes';
 import { canonicalJson } from '../crypto/envelope';
 import { hashBytes, sign, verify } from '../crypto/pqc';
 import type { EvidenceMetadata, GeoLocationFix } from '../types';
@@ -58,8 +58,9 @@ export function evidenceSigningInput(record: EvidenceMetadata): string {
 export function signEvidenceRecord(
   record: EvidenceMetadata,
   secretKey: Uint8Array,
+  random: RandomSource,
 ): string {
-  return toBase64(sign(utf8Encode(evidenceSigningInput(record)), secretKey));
+  return toBase64(sign(utf8Encode(evidenceSigningInput(record)), secretKey, random));
 }
 
 export function verifyEvidenceRecordSignature(

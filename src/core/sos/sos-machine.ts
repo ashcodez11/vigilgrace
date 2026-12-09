@@ -12,9 +12,9 @@
  */
 
 import type {
-  AlertDeliveryReport,
-  SosStatus,
-  SosTriggerSource,
+    AlertDeliveryReport,
+    SosStatus,
+    SosTriggerSource,
 } from '../types';
 
 export interface SosState {
@@ -87,15 +87,25 @@ export class SosMachine {
   private retryTimer: unknown = null;
   private dispatching = false;
   private cancelled = false;
+  /**
+   * The emergency the machine is currently working on. A dispatch promise that
+   * is still running from a *previous* emergency must be able to do nothing at
+   * all when it finally lands — not even release the `dispatching` guard, which
+   * by then belongs to the new run. Without this, reset-then-retrigger inside a
+   * slow network window could let two deliveries run at once.
+   */
+  private runId: string | null = null;
 
   private readonly maxAttempts: number;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
 
-  private countdownMs: number;
+  private countdownMs: number = DEFAULT_SOS_OPTIONS.countdownMs;
 
   constructor(private readonly options: SosMachineOptions) {
-    this.countdownMs = options.countdownMs ?? DEFAULT_SOS_OPTIONS.countdownMs;
+    // Same sanitisation as a later settings update, so a bad initial value and a
+    // bad runtime value cannot behave differently.
+    this.setCountdownMs(options.countdownMs ?? DEFAULT_SOS_OPTIONS.countdownMs);
     this.maxAttempts = options.maxAttempts ?? DEFAULT_SOS_OPTIONS.maxAttempts;
     this.baseBackoffMs = options.baseBackoffMs ?? DEFAULT_SOS_OPTIONS.baseBackoffMs;
     this.maxBackoffMs = options.maxBackoffMs ?? DEFAULT_SOS_OPTIONS.maxBackoffMs;
@@ -111,7 +121,11 @@ export class SosMachine {
    * the app was restarted, because the machine captured it once at construction.
    */
   setCountdownMs(countdownMs: number): void {
-    this.countdownMs = Math.max(0, Math.round(countdownMs));
+    // A non-finite value must not silently mean "no countdown": `NaN > 0` is
+    // false, which would skip the accidental-trigger guard entirely.
+    this.countdownMs = Number.isFinite(countdownMs)
+      ? Math.max(0, Math.min(10 * 60 * 1000, Math.round(countdownMs)))
+      : DEFAULT_SOS_OPTIONS.countdownMs;
   }
 
   isActive(): boolean {
@@ -126,8 +140,14 @@ export class SosMachine {
   /** Start an emergency. Shows countdown when configured, otherwise sends now. */
   trigger(source: SosTriggerSource): SosState {
     if (this.isActive()) return this.getState();
+    // A trigger from a terminal state must not inherit anything from the run
+    // that just ended: no half-fired countdown, no scheduled retry of the old
+    // emergency riding along on the new alertId.
+    this.clearCountdown();
+    this.clearRetry();
     this.cancelled = false;
     const alertId = this.options.generateId();
+    this.runId = alertId;
     this.update({
       status: this.countdownMs > 0 ? 'countdown' : 'sending',
       source,
@@ -172,6 +192,9 @@ export class SosMachine {
     this.clearRetry();
     this.cancelled = false;
     this.dispatching = false;
+    // Anything still in flight from the emergency being discarded is orphaned:
+    // its completion must be recognised as stale and ignored.
+    this.runId = null;
     this.update({
       status: 'idle',
       source: null,
@@ -212,6 +235,7 @@ export class SosMachine {
     if (this.dispatching || this.cancelled || !this.state.alertId || !this.state.source) return;
     const alertId = this.state.alertId;
     const source = this.state.source;
+    const runId = this.runId;
     this.dispatching = true;
     const attempt = this.state.attempt + 1;
     this.update({ status: attempt > 1 ? 'retrying' : 'sending', attempt, countdownEndsAt: null });
@@ -223,8 +247,13 @@ export class SosMachine {
       outcome = { kind: 'unavailable', error: (err as Error).message || 'Network error' };
     }
 
-    if (this.cancelled || this.state.alertId !== alertId) {
-      this.dispatching = false;
+    if (this.cancelled || this.state.alertId !== alertId || this.runId !== runId) {
+      // Abandoned run: its answer is not this emergency's answer, so it may not
+      // write state (a phantom "delivered"), and it may not release the
+      // `dispatching` guard either — that guard now belongs to whoever is
+      // running. The first half of this is pinned by
+      // tests/sos-reliability.test.ts; `runId` is what makes the second half
+      // explicit instead of an accident of the alertId comparison.
       return;
     }
 

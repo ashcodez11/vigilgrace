@@ -1,0 +1,286 @@
+{
+  "version": "1.1.0",
+  "reviewedAt": "2026-10-24",
+  "intro": "Emergency numbers and support services, each with the official source it was taken from. Numbers can change and local availability varies: if a call does not connect, use your country's main emergency number.",
+  "cautions": [
+    "A number being listed nationally does not guarantee the same service or availability in every district.",
+    "Hours marked \"not confirmed\" are exactly that. We could not verify them from an official source, so we do not claim them.",
+    "VigilGrace is not affiliated with, endorsed by, or operated by any government, police service or helpline listed here."
+  ],
+  "regions": [
+    {
+      "id": "in",
+      "name": "India",
+      "lines": [
+        {
+          "id": "in-112",
+          "priority": "emergency",
+          "number": "112",
+          "tel": "112",
+          "name": "Emergency Response Support System (ERSS)",
+          "operator": "Government of India; calls are handled by State/UT emergency response centres",
+          "coverage": "India",
+          "hours": "24 hours, 365 days",
+          "sourceLabel": "National Commission for Women — Other useful helplines",
+          "sourceUrl": "https://www.ncw.gov.in/other-useful-helplines",
+          "websiteUrl": "https://112.gov.in/",
+          "note": "Use this first for immediate danger: police, fire or ambulance. It is the integrated ERSS number, not a VigilGrace SOS."
+        },
+        {
+          "id": "in-181",
+          "priority": "emergency",
+          "number": "181",
+          "tel": "181",
+          "name": "Women Helpline (WHL)",
+          "operator": "Ministry of Women and Child Development (Mission Shakti), delivered through State/UT arrangements",
+          "coverage": "India",
+          "hours": "24×7×365",
+          "sourceLabel": "Ministry of Women and Child Development — Women Helpline scheme",
+          "sourceUrl": "https://www.wcd.gov.in/offerings/women--helpline--scheme",
+          "websiteUrl": "https://www.wcd.gov.in/offerings/women--helpline--scheme",
+          "note": "Connects women to police, legal aid, shelter and counselling services in their state."
+        },
+        {
+          "id": "in-1091",
+          "priority": "emergency",
+          "number": "1091",
+          "tel": "1091",
+          "name": "Women in Distress Helpline (state police)",
+          "operator": "State police women's helpline services (Delhi Police; also published by Karnataka / Bengaluru City Police)",
+          "coverage": "State-specific — listed for Delhi and Karnataka/Bengaluru",
+          "hours": "24 hours where the service operates",
+          "sourceLabel": "Delhi Police SPUWAC / SPUNER helplines",
+          "sourceUrl": "https://spuwac.in/helplines.html",
+          "note": "Delhi Police answer 1091 for women in distress and Karnataka (Bengaluru City Police) also publishes 1091 as a women's helpline, but routing and availability differ by state and are not guaranteed everywhere. If it does not connect, call 112 or 181."
+        },
+        {
+          "id": "in-14490",
+          "priority": "support",
+          "number": "14490",
+          "tel": "14490",
+          "name": "NCW 24×7 Women Helpline",
+          "operator": "National Commission for Women",
+          "coverage": "India",
+          "hours": "24 hours",
+          "sourceLabel": "National Commission for Women — Contact us",
+          "sourceUrl": "https://www.ncw.gov.in/contact-us/",
+          "websiteUrl": "https://www.ncw.gov.in/",
+          "note": "Complaint-registration support and referrals. Complaints can also be filed on the NCW portal."
+        },
+        {
+          "id": "in-1098",
+          "priority": "support",
+          "number": "1098",
+          "tel": "1098",
+          "name": "Child Helpline (CHILDLINE)",
+          "operator": "Mission Shakti / CHILDLINE India",
+          "coverage": "India",
+          "hours": "24 hours, 365 days",
+          "sourceLabel": "National Commission for Women — Other useful helplines",
+          "sourceUrl": "https://www.ncw.gov.in/other-useful-helplines",
+          "websiteUrl": "https://www.wcd.gov.in/",
+          "note": "For a child who is in danger, lost, or needs care and protection."
+        },
+        {
+          "id": "in-1930",
+          "priority": "support",
+          "number": "1930",
+          "tel": "1930",
+          "name": "National Cyber Crime Helpline",
+          "operator": "Government of India",
+          "coverage": "India",
+          "hours": "Not confirmed",
+          "sourceLabel": "National Cyber Crime Reporting Portal — Government of India",
+          "sourceUrl": "https://www.cybercrime.gov.in/",
+          "websiteUrl": "https://www.cybercrime.gov.in/",
+          "note": "For online fraud, harassment, blackmail or intimate-image abuse. Hours could not be confirmed from an official source."
+        },
+        {
+          "id": "in-100",
+          "priority": "support",
+          "number": "100",
+          "tel": "100",
+          "name": "Police (legacy listed number)",
+          "operator": "Listed by the Government of India tourism portal",
+          "coverage": "India",
+          "hours": "Not confirmed",
+          "sourceLabel": "Incredible India — Emergency numbers",
+          "sourceUrl": "https://www.incredibleindia.gov.in/en/emergency",
+          "note": "112 is the integrated emergency number. Use 112 unless you know 100 works locally."
+        },
+        {
+          "id": "in-102",
+          "priority": "support",
+          "number": "102",
+          "tel": "102",
+          "name": "Ambulance (National Ambulance Service listing)",
+          "operator": "Listed by the Government of India tourism portal",
+          "coverage": "India",
+          "hours": "Not confirmed",
+          "sourceLabel": "Incredible India — Emergency numbers",
+          "sourceUrl": "https://www.incredibleindia.gov.in/en/emergency",
+          "note": "Local ambulance arrangements vary. For an emergency, 112 also dispatches an ambulance."
+        }
+      ]
+    },
+    {
+      "id": "us",
+      "name": "United States",
+      "lines": [
+        {
+          "id": "us-911",
+          "priority": "emergency",
+          "number": "911",
+          "tel": "911",
+          "name": "Emergency services",
+          "operator": "Local emergency call centres",
+          "coverage": "United States (where 911 service exists)",
+          "hours": "24 hours",
+          "sourceLabel": "USAGov — Report a crime",
+          "sourceUrl": "https://www.usa.gov/report-crime"
+        }
+      ]
+    },
+    {
+      "id": "ca",
+      "name": "Canada",
+      "lines": [
+        {
+          "id": "ca-911",
+          "priority": "emergency",
+          "number": "911",
+          "tel": "911",
+          "name": "Emergency services",
+          "operator": "Local police, fire and ambulance services",
+          "coverage": "Canada, where 911 service is available",
+          "hours": "Emergency number",
+          "sourceLabel": "Canada.ca — Gender-based violence: get help now",
+          "sourceUrl": "https://www.canada.ca/en/women-gender-equality/gender-based-violence/get-help-now.html",
+          "note": "Outside a 911 service area, use the local emergency number."
+        }
+      ]
+    },
+    {
+      "id": "gb",
+      "name": "United Kingdom",
+      "lines": [
+        {
+          "id": "gb-999",
+          "priority": "emergency",
+          "number": "999 or 112",
+          "tel": "999",
+          "name": "National emergency numbers",
+          "operator": "Calls are answered by BT call-handling centres on behalf of communications providers and routed to the emergency service",
+          "coverage": "United Kingdom",
+          "hours": "Emergency number",
+          "sourceLabel": "GOV.UK — 999 and 112",
+          "sourceUrl": "https://www.gov.uk/guidance/999-and-112-the-uks-national-emergency-numbers"
+        }
+      ]
+    },
+    {
+      "id": "eu",
+      "name": "European Union",
+      "lines": [
+        {
+          "id": "eu-112",
+          "priority": "emergency",
+          "number": "112",
+          "tel": "112",
+          "name": "European emergency number",
+          "operator": "National emergency call operators route the call to police, ambulance or fire",
+          "coverage": "European Union",
+          "hours": "Free and available everywhere in the EU",
+          "sourceLabel": "European Commission — 112",
+          "sourceUrl": "https://digital-strategy.ec.europa.eu/en/policies/112"
+        }
+      ]
+    },
+    {
+      "id": "au",
+      "name": "Australia",
+      "lines": [
+        {
+          "id": "au-000",
+          "priority": "emergency",
+          "number": "000",
+          "tel": "000",
+          "name": "Triple Zero",
+          "operator": "Police, fire and ambulance emergency services",
+          "coverage": "Australia",
+          "hours": "Emergency number",
+          "sourceLabel": "Australian Government — Triple Zero",
+          "sourceUrl": "https://www.infrastructure.gov.au/media-communications-phone/triple-zero"
+        }
+      ]
+    }
+  ],
+  "onlineResources": [
+    {
+      "id": "take-it-down",
+      "name": "Take It Down (NCMEC)",
+      "url": "https://takeitdown.ncmec.org/",
+      "description": "Free service for removing or stopping the spread of nude, partially nude or sexually explicit images and videos taken when the person was under 18. The image stays on the person's device; the service generates a digital fingerprint.",
+      "eligibility": "Images or videos taken before the person turned 18",
+      "operator": "National Center for Missing & Exploited Children (NCMEC)"
+    },
+    {
+      "id": "stopncii",
+      "name": "StopNCII.org",
+      "url": "https://stopncii.org/",
+      "description": "Creates a digital fingerprint (hash) of an intimate image on the person's own device so participating platforms can detect and block it, without the image being uploaded.",
+      "eligibility": "Adults (18 and over); Take It Down is the service for images taken as a minor",
+      "operator": "StopNCII.org"
+    },
+    {
+      "id": "ncw-portal",
+      "name": "National Commission for Women — online complaint",
+      "url": "https://ncwapps.nic.in/onlinecomplaintsv2/frmPubRegistration.aspx",
+      "description": "Official NCW complaint registration portal for women in India.",
+      "eligibility": "Women in India",
+      "operator": "National Commission for Women, Government of India"
+    }
+  ],
+  "officialResources": [
+    {
+      "id": "erss",
+      "name": "National Emergency Response System (112)",
+      "url": "https://112.gov.in/",
+      "operator": "Government of India"
+    },
+    {
+      "id": "wcd",
+      "name": "Ministry of Women and Child Development",
+      "url": "https://www.wcd.gov.in/",
+      "operator": "Government of India"
+    },
+    {
+      "id": "ncw",
+      "name": "National Commission for Women",
+      "url": "https://www.ncw.gov.in/",
+      "operator": "Government of India"
+    },
+    {
+      "id": "cybercrime",
+      "name": "National Cyber Crime Reporting Portal",
+      "url": "https://www.cybercrime.gov.in/",
+      "operator": "Government of India"
+    }
+  ],
+  "safetyExit": {
+    "label": "Safety exit",
+    "url": "https://www.accuweather.com/",
+    "explanation": "Replaces this page with a neutral weather site. It does not erase your browser history, downloads, or anything your network or device has already recorded. If someone may check this device, use a private window on a device they do not control."
+  },
+  "privacy": [
+    "This page needs no account and sets no cookies.",
+    "It makes no requests to third parties: there are no analytics scripts, fonts, images or trackers.",
+    "Opening a helpline uses a tel: link, which hands the number to your phone's dialler — the call is between you and the service.",
+    "VigilGrace does not upload, store, hash or transmit anyone's intimate images. The image-removal services above run on their own sites."
+  ],
+  "about": [
+    "VigilGrace is a safety app. This public page exists so anyone can reach emergency numbers without installing the app or creating an account.",
+    "Every entry names the official source it came from. Where hours could not be verified, the entry says so instead of guessing.",
+    "If you operate one of these services and a detail here is wrong, treat the official source as authoritative."
+  ]
+}
