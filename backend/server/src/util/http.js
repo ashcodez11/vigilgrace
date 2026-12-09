@@ -7,19 +7,27 @@
  */
 
 /** Send a JSON response. */
-export function json(res, status, body) {
+export function json(res, status, body, headers = {}) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
     'Cache-Control': 'no-store',
+    ...headers,
   });
   res.end(payload);
 }
 
-/** Send an error the app can display: { error: "message" }. */
-export function fail(res, status, message) {
-  json(res, status, { error: message });
+/**
+ * Send an error the app can display: { error: "message", code? }.
+ *
+ * `code` is a machine-readable reason the app can branch on without string
+ * matching — e.g. `unknown-key-version` tells the client its cached server key is
+ * stale and it should refresh and re-seal, which is the difference between a
+ * rotated backend and a permanently broken SOS.
+ */
+export function fail(res, status, message, code = null, headers = {}) {
+  json(res, status, code ? { error: message, code } : { error: message }, headers);
 }
 
 /** Read and parse a JSON body (bounded, never throws). */

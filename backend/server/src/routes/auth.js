@@ -6,19 +6,33 @@
  *   POST /auth/login    {email,password}       -> {token, user}
  *   GET  /auth/me                              -> {user}
  *   POST /auth/keys     {mlKemPublicKeyB64,mlDsaPublicKeyB64} -> {ok:true}
+ *
+ * Key rotation rule that keeps an emergency from being lost: publishing a new
+ * signing key does not delete the old one. The previous key is kept in
+ * `mlDsaKeyHistory` with a `retiredAt` stamp and is still accepted for
+ * SIGNER_GRACE_MS, so an envelope that was already sealed and in flight when the
+ * user re-authenticated can still be verified. Without that, a re-login during an
+ * active SOS would fail the alert with "key not registered".
  */
 
 import {
-  hashPassword,
-  newOpaqueToken,
-  sha256Hex,
-  verifyPassword,
+    hashPassword,
+    newOpaqueToken,
+    sha256Hex,
+    verifyPassword,
 } from '../crypto/credentials.js';
+import { SIGNER_GRACE_MS } from '../crypto/freshness.js';
 import { fail, json, readJson } from '../util/http.js';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+/** FIPS 203 / 204 encoded public-key sizes in bytes. */
+const KEM_PUBLIC_KEY_BYTES = 1184;
+const DSA_PUBLIC_KEY_BYTES = 1952;
+/** Keep enough history to cover a device that has re-signed in a handful of times. */
+const MAX_KEY_HISTORY = 8;
 
 export function publicUser(user) {
   return {
@@ -58,6 +72,32 @@ export function authenticate(store, req, now = Date.now()) {
   const session = store.data.sessions.find((s) => s.tokenHash === digest);
   if (!session || Date.parse(session.expiresAt) <= now) return null;
   return store.data.users.find((u) => u.id === session.userId) || null;
+}
+
+/** Strict shape check: right length, real base64, nothing else. */
+function isPublicKeyB64(value, expectedBytes) {
+  if (typeof value !== 'string' || !BASE64_RE.test(value)) return false;
+  const bytes = Buffer.from(value, 'base64');
+  return bytes.length === expectedBytes && bytes.toString('base64') === value;
+}
+
+/**
+ * Retire the account's current signing key into the history so alerts already
+ * signed with it remain verifiable for the documented grace period.
+ */
+function retireSigningKey(user, atMs) {
+  if (!user.mlDsaPublicKeyB64) return;
+  if (!Array.isArray(user.mlDsaKeyHistory)) user.mlDsaKeyHistory = [];
+  if (user.mlDsaKeyHistory.some((entry) => entry.keyB64 === user.mlDsaPublicKeyB64)) return;
+  user.mlDsaKeyHistory.unshift({
+    keyB64: user.mlDsaPublicKeyB64,
+    registeredAt: user.mlDsaKeyRegisteredAt ?? user.createdAt,
+    retiredAt: new Date(atMs).toISOString(),
+  });
+  user.mlDsaKeyHistory = user.mlDsaKeyHistory
+    // Drop entries that can no longer be accepted anyway.
+    .filter((entry) => !entry.retiredAt || Date.parse(entry.retiredAt) + SIGNER_GRACE_MS > atMs)
+    .slice(0, MAX_KEY_HISTORY);
 }
 
 export function registerAuthRoutes(router, ctx) {
@@ -128,10 +168,38 @@ export function registerAuthRoutes(router, ctx) {
     if (typeof kem !== 'string' || typeof dsa !== 'string' || !kem || !dsa) {
       return fail(res, 400, 'Both mlKemPublicKeyB64 and mlDsaPublicKeyB64 are required.');
     }
-    // Public keys only — never private key material.
+    // Public keys only — never private key material, and never a wrong-sized blob
+    // that would fail (or worse, silently succeed) at signature verification time.
+    if (!isPublicKeyB64(kem, KEM_PUBLIC_KEY_BYTES)) {
+      return fail(res, 400, 'mlKemPublicKeyB64 must be a base64 ML-KEM-768 public key (1184 bytes).');
+    }
+    if (!isPublicKeyB64(dsa, DSA_PUBLIC_KEY_BYTES)) {
+      return fail(res, 400, 'mlDsaPublicKeyB64 must be a base64 ML-DSA-65 public key (1952 bytes).');
+    }
+
+    const rotating = Boolean(user.mlDsaPublicKeyB64) && user.mlDsaPublicKeyB64 !== dsa;
+    if (rotating) retireSigningKey(user, now());
     user.mlKemPublicKeyB64 = kem;
     user.mlDsaPublicKeyB64 = dsa;
+    user.mlDsaKeyRegisteredAt = new Date(now()).toISOString();
     store.save();
-    return json(res, 200, { ok: true });
+    return json(res, 200, { ok: true, rotated: rotating });
+  });
+
+  /** Read-only view of the keys an account has published (owner only). */
+  router.add('GET', '/auth/keys', async (req, res) => {
+    const user = authenticate(store, req, now());
+    if (!user) return fail(res, 401, 'Not signed in.');
+    return json(res, 200, {
+      mlKemPublicKeyB64: user.mlKemPublicKeyB64 ?? null,
+      mlDsaPublicKeyB64: user.mlDsaPublicKeyB64 ?? null,
+      registeredAt: user.mlDsaKeyRegisteredAt ?? null,
+      previousSigningKeys: (user.mlDsaKeyHistory ?? []).map((entry) => ({
+        keyB64: entry.keyB64,
+        retiredAt: entry.retiredAt,
+        // A client that is about to sign must know when its key stops being accepted.
+        acceptedUntil: entry.retiredAt ? Date.parse(entry.retiredAt) + SIGNER_GRACE_MS : null,
+      })),
+    });
   });
 }

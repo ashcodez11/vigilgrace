@@ -28,6 +28,7 @@ import {
 import {
   DELIVERY_MODES,
   dispatchVerificationCode,
+  providerConfigProblem,
   resolveMode,
 } from '../delivery/providers.js';
 import { fail, json, readJson } from '../util/http.js';
@@ -35,6 +36,8 @@ import { authenticate } from './auth.js';
 
 const NAME_MIN = 2;
 const NAME_MAX = 60;
+/** Enough for a full escalation chain without becoming an unbounded list. */
+const MAX_CONTACTS = 10;
 
 function normalizePhone(input) {
   const raw = String(input || '').trim();
@@ -96,14 +99,40 @@ export function registerContactRoutes(router, ctx) {
     verified: Boolean(c.verified),
     ...(c.verifyRequestedAt ? { verifyRequestedAt: c.verifyRequestedAt } : {}),
     createdAt: c.createdAt,
+    /** 1 = first person called during escalation. */
+    priority: Number.isInteger(c.priority) ? c.priority : undefined,
   });
+
+  /**
+   * The user's contacts in escalation order.
+   *
+   * `priority` is the durable field (it survives a restart because it is stored
+   * on the record). Rows created before it existed fall back to creation order,
+   * so an upgrade never reshuffles somebody's emergency list.
+   */
+  const orderedContacts = (userId) => {
+    const mine = store.data.contacts.filter((c) => c.userId === userId);
+    return mine
+      .map((contact, index) => ({
+        contact,
+        priority: Number.isInteger(contact.priority) ? contact.priority : index + 1,
+        index,
+      }))
+      .sort((a, b) => a.priority - b.priority || a.index - b.index)
+      .map((entry) => entry.contact);
+  };
+
+  /** Rewrite 1..n after an add or delete so the order stays dense. */
+  const renumberPriorities = (userId) => {
+    orderedContacts(userId).forEach((contact, index) => {
+      contact.priority = index + 1;
+    });
+  };
 
   router.add('GET', '/contacts', async (req, res) => {
     const user = requireUser(req, res);
     if (!user) return undefined;
-    const contacts = store.data.contacts
-      .filter((c) => c.userId === user.id)
-      .map(publicContact);
+    const contacts = orderedContacts(user.id).map(publicContact);
     return json(res, 200, { contacts });
   });
 
@@ -121,6 +150,20 @@ export function registerContactRoutes(router, ctx) {
     if (name.length > NAME_MAX) return fail(res, 400, 'Name is too long');
     if (!phoneCheck.valid) return fail(res, 400, phoneCheck.error);
 
+    const mine = orderedContacts(user.id);
+    if (mine.length >= MAX_CONTACTS) {
+      return fail(
+        res,
+        400,
+        `You can save up to ${MAX_CONTACTS} emergency contacts. Remove one before adding another.`,
+      );
+    }
+    // One number, one contact: a duplicate would receive the same alert twice
+    // and make the escalation order ambiguous.
+    if (mine.some((c) => c.phone === phoneCheck.normalized)) {
+      return fail(res, 409, 'That phone number is already an emergency contact.');
+    }
+
     const contact = {
       id: `c_${newOpaqueToken().slice(0, 16)}`,
       userId: user.id,
@@ -129,6 +172,8 @@ export function registerContactRoutes(router, ctx) {
       relation,
       verified: false,
       createdAt: new Date(now()).toISOString(),
+      // New contacts are called last; the user can reorder them explicitly.
+      priority: mine.length + 1,
     };
     store.data.contacts.push(contact);
     store.save();
@@ -176,8 +221,47 @@ export function registerContactRoutes(router, ctx) {
     if (!contact) return fail(res, 404, 'Contact not found.');
     store.data.contacts = store.data.contacts.filter((c) => c.id !== contact.id);
     store.data.verifications = store.data.verifications.filter((v) => v.contactId !== contact.id);
+    renumberPriorities(user.id);
     store.save();
     return json(res, 200, { ok: true });
+  });
+
+  /**
+   * Persist a new escalation order.
+   *
+   * The body must name every one of the user's contacts exactly once. Anything
+   * else is refused rather than partially applied: a half-written order is worse
+   * than the previous one, because the user would believe it changed.
+   */
+  router.add('POST', '/contacts/reorder', async (req, res) => {
+    const user = requireUser(req, res);
+    if (!user) return undefined;
+    const body = await readJson(req);
+    if (!body || !Array.isArray(body.order)) {
+      return fail(res, 400, 'Send { order: [contactId, ...] } with every contact exactly once.');
+    }
+
+    const mine = orderedContacts(user.id);
+    const order = body.order.map((id) => String(id));
+    const unique = new Set(order);
+    if (
+      unique.size !== order.length ||
+      order.length !== mine.length ||
+      !order.every((id) => mine.some((c) => c.id === id))
+    ) {
+      return fail(
+        res,
+        400,
+        'The order must list every one of your contacts exactly once.',
+      );
+    }
+
+    order.forEach((id, index) => {
+      const contact = mine.find((c) => c.id === id);
+      if (contact) contact.priority = index + 1;
+    });
+    store.save();
+    return json(res, 200, { contacts: orderedContacts(user.id).map(publicContact) });
   });
 
   router.add('POST', '/contacts/:id/send-verify', async (req, res) => {
@@ -200,10 +284,13 @@ export function registerContactRoutes(router, ctx) {
     const mode = resolveMode(env);
     if (mode === 'unknown' || !DELIVERY_MODES.includes(mode)) {
       // Refuse before generating anything: no code, no cooldown consumed.
+      // The specific misconfiguration is named (variable names only — no values)
+      // so an operator can fix a typo instead of guessing.
       return json(res, 503, {
         error:
           'No SMS provider is configured on the server, so no verification code was sent. ' +
-          'Configure VIGILGRACE_SMS_PROVIDER (mock | twilio | webhook) on the backend.',
+          (providerConfigProblem(env) ??
+            'Configure VIGILGRACE_SMS_PROVIDER (mock | twilio | webhook | textbee) on the backend.'),
         delivery: 'unknown',
       });
     }

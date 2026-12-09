@@ -26,7 +26,11 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 
-export const ENVELOPE_VERSION = 1;
+import { checkFreshness } from './freshness.js';
+
+export const ENVELOPE_VERSION = 2;
+/** Legacy format, accepted only while VIGILGRACE_ALLOW_LEGACY_V1 is set. */
+export const LEGACY_ENVELOPE_VERSION = 1;
 export const KEM_ALGORITHM = 'ml-kem-768';
 export const SIGNATURE_ALGORITHM = 'ml-dsa-65';
 export const SYMMETRIC_ALGORITHM = 'aes-256-gcm';
@@ -46,7 +50,6 @@ export class EnvelopeError extends Error {
     this.code = code;
   }
 }
-
 /** Strict base64 decode: rejects anything that is not canonical base64. */
 export function fromBase64Strict(value, field = 'field') {
   if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0 || !BASE64_RE.test(value)) {
@@ -58,12 +61,14 @@ export function fromBase64Strict(value, field = 'field') {
 
 /**
  * Structural check for the fields the server needs. Kept deliberately narrow:
- * a bad shape must be rejected before any crypto runs.
+ * a bad shape must be rejected before any crypto runs. v2 additionally requires
+ * the freshness and key-version claims, because an envelope that omits them
+ * cannot be checked for replay.
  */
 export function isSealedEnvelope(value) {
   if (!value || typeof value !== 'object') return false;
   const env = value;
-  return (
+  const shapeOk =
     typeof env.alertId === 'string' &&
     env.alertId.length > 0 &&
     env.alertId.length <= 128 &&
@@ -72,31 +77,84 @@ export function isSealedEnvelope(value) {
     typeof env.ctB64 === 'string' &&
     typeof env.sigB64 === 'string' &&
     typeof env.signerPubB64 === 'string' &&
-    typeof env.payloadHashB64 === 'string'
-  );
+    typeof env.payloadHashB64 === 'string';
+  if (!shapeOk) return false;
+  const version = typeof env.v === 'number' ? env.v : ENVELOPE_VERSION;
+  if (version >= 2) {
+    return (
+      typeof env.kid === 'string' &&
+      env.kid.length > 0 &&
+      env.kid.length <= 64 &&
+      Number.isFinite(env.iat) &&
+      Number.isFinite(env.exp)
+    );
+  }
+  return true;
+}
+
+/** First 8 bytes of SHA-256 over the KEM public key, hex. Mirrors the app. */
+export function keyIdForKemPublicKey(publicKey) {
+  return Array.from(sha256(publicKey))
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 /** Must match the app byte-for-byte: values joined with '|' in this order. */
 function signingInput(env) {
-  return utf8Encode(
-    [
-      env.v,
-      env.alertId,
-      env.kem,
-      env.sigAlg,
-      env.aead,
-      env.hashAlg,
-      env.kemCipherTextB64,
-      env.nonceB64,
-      env.ctB64,
-      env.signerPubB64,
-      env.payloadHashB64,
-    ].join('|'),
-  );
+  const base = [
+    env.v,
+    env.alertId,
+    env.kem,
+    env.sigAlg,
+    env.aead,
+    env.hashAlg,
+    env.kemCipherTextB64,
+    env.nonceB64,
+    env.ctB64,
+    env.signerPubB64,
+    env.payloadHashB64,
+  ];
+  if (env.v >= 2) {
+    if (typeof env.kid !== 'string' || !env.kid) throw new Error('v2 envelope requires kid');
+    if (!Number.isFinite(env.iat) || !Number.isFinite(env.exp)) {
+      throw new Error('v2 envelope requires iat and exp');
+    }
+    base.push(env.kid, String(env.iat), String(env.exp));
+  }
+  return utf8Encode(base.join('|'));
 }
 
-function aadFor(alertId) {
-  return utf8Encode(`vigilgrace/sos/envelope/v${ENVELOPE_VERSION}|${alertId}`);
+function aadFor(alertId, version = ENVELOPE_VERSION) {
+  return utf8Encode(`vigilgrace/sos/envelope/v${version}|${alertId}`);
+}
+
+/** Hex SHA-256 of the whole envelope: the replay-cache key. */
+export function envelopeDigest(env) {
+  return Array.from(sha256(utf8Encode(JSON.stringify(canonicalize(env)))))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/** (kid, KEM ciphertext, nonce) triple: identity of one AEAD key/nonce use. */
+export function aeadKeyNonceId(env) {
+  const kemHash = Array.from(sha256(fromBase64Strict(env.kemCipherTextB64, 'kemCipherTextB64')))
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  // Mirrors src/core/crypto/envelope.ts: `kid` is a v2 claim only. A v1 JSON
+  // that still carries a kid field must not have it trusted to key the identity.
+  const kidLabel = env.v >= 2 ? env.kid ?? 'missing-kid' : 'v1';
+  return `${kidLabel}|${kemHash}|${env.nonceB64}`;
+}
+
+/** Key-sorted deep copy so the digest is stable regardless of JSON field order. */
+function canonicalize(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(canonicalize);
+  const out = {};
+  for (const key of Object.keys(value).sort()) out[key] = canonicalize(value[key]);
+  return out;
 }
 
 function toBase64(bytes) {
@@ -122,17 +180,33 @@ export function kemPublicKeyFromSecretKey(secretKey) {
 }
 
 /**
- * Decapsulate + decrypt + verify the payload digest.
+ * Decapsulate + decrypt + verify the payload digest + enforce freshness.
  *
  * Signature verification is intentionally NOT done here: the caller must first
  * check the signature AND that signerPub is the key registered for the user.
+ *
+ * `options.nowMs` is the server clock (never the claimant's) and
+ * `options.ignoreFreshness` is only for re-opening an already-recorded alert.
  */
-export function openAlertEnvelope(env, serverKemSecretKey) {
-  if (env.v !== ENVELOPE_VERSION) {
+export function openAlertEnvelope(env, serverKemSecretKey, options = {}) {
+  if (env.v !== ENVELOPE_VERSION && env.v !== LEGACY_ENVELOPE_VERSION) {
     throw new EnvelopeError(`Unsupported envelope version ${env.v}`, 'unsupported-version');
   }
   if (env.kem !== KEM_ALGORITHM || env.aead !== SYMMETRIC_ALGORITHM) {
     throw new EnvelopeError('Unsupported algorithm identifiers', 'unsupported-version');
+  }
+
+  let freshness = { ok: true, reason: 'ok', ageMs: null };
+  if (env.v >= 2) {
+    freshness = checkFreshness({ iat: env.iat, exp: env.exp }, options.nowMs ?? Date.now());
+    if (!freshness.ok && !options.ignoreFreshness) {
+      throw new EnvelopeError(
+        freshness.reason === 'issued-in-future'
+          ? 'The alert envelope is stamped in the future beyond the allowed clock skew'
+          : 'The alert envelope is outside its accepted lifetime',
+        freshness.reason === 'issued-in-future' ? 'issued-in-future' : 'expired',
+      );
+    }
   }
 
   let sharedSecret;
@@ -150,9 +224,11 @@ export function openAlertEnvelope(env, serverKemSecretKey) {
 
   let plaintextBytes;
   try {
-    plaintextBytes = gcm(key, fromBase64Strict(env.nonceB64, 'nonceB64'), aadFor(env.alertId)).decrypt(
-      fromBase64Strict(env.ctB64, 'ctB64'),
-    );
+    plaintextBytes = gcm(
+      key,
+      fromBase64Strict(env.nonceB64, 'nonceB64'),
+      aadFor(env.alertId, env.v),
+    ).decrypt(fromBase64Strict(env.ctB64, 'ctB64'));
   } catch (err) {
     throw new EnvelopeError(`AES-256-GCM decryption failed: ${err.message}`, 'decrypt-failure');
   }
@@ -170,7 +246,8 @@ export function openAlertEnvelope(env, serverKemSecretKey) {
   if (!payload || typeof payload !== 'object' || payload.alertId !== env.alertId) {
     throw new EnvelopeError('alertId mismatch inside payload', 'malformed');
   }
-  return { payload, payloadHashB64: env.payloadHashB64 };
+  return { payload, payloadHashB64: env.payloadHashB64, freshness };
 }
 
-export { sha256, utf8Encode, utf8Decode, toBase64 };
+export { sha256, toBase64, utf8Decode, utf8Encode };
+
