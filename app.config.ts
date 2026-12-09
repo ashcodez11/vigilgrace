@@ -20,6 +20,20 @@ function loadLocalConfig(): LocalConfig {
   return {};
 }
 
+/**
+ * Extra LAN addresses to allow plain HTTP to in a release APK.
+ *
+ * Android's network security config has no CIDR support, so each development
+ * machine address must be listed literally. Kept out of app.config.ts so this
+ * file does not pin one developer's LAN IP. See plugins/with-dev-network-security-config.js.
+ */
+function devCleartextHosts(): string[] {
+  return (process.env.EXPO_PUBLIC_DEV_CLEARTEXT_HOSTS ?? '')
+    .split(',')
+    .map((host) => host.trim())
+    .filter(Boolean);
+}
+
 function loadEnvContacts(): LocalContactSeed[] | undefined {
   const raw = process.env.EXPO_PUBLIC_INITIAL_CONTACTS;
   if (!raw) return undefined;
@@ -85,6 +99,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     plugins: [
       'expo-router',
       'expo-secure-store',
+      // Native MapLibre SDK (Android/iOS). Requires a development build: the
+      // module is not part of Expo Go, and the app says so instead of showing a
+      // blank map there.
+      '@maplibre/maplibre-react-native',
+      './plugins/with-dev-network-security-config',
       [
         'expo-location',
         {
@@ -122,6 +141,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     extra: {
       apiBaseUrl,
       initialContacts,
+      devCleartextHosts: devCleartextHosts(),
       router: {
         origin: false,
       },
