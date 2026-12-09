@@ -1,8 +1,10 @@
 export { Icon, type IconName } from './Icon';
 export { SosButton, type SosMode } from './SosButton';
 export { StatusChip, type ChipTone } from './StatusChip';
+export { SyncStatusLine } from './SyncStatusLine';
 export { VigilButton, type VigilButtonVariant } from './VigilButton';
 export { VigilCard } from './VigilCard';
 export { VigilField } from './VigilField';
+export { VigilImage, type VigilImageProps } from './VigilImage';
 export { haptic } from './haptics';
 export { useTokens } from './use-tokens';

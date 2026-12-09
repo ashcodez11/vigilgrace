@@ -1,30 +1,42 @@
 import { Tabs } from 'expo-router';
-import { Text } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
-import { useTheme } from '@/ui/theme-context';
+import { Icon, type IconName } from '@/ui/vigil/Icon';
+import { useTokens } from '@/ui/vigil/use-tokens';
+import { haptic } from '@/ui/vigil/haptics';
 
-function TabIcon({ glyph, color }: { glyph: string; color: string }) {
-  return <Text style={{ fontSize: 20, color }}>{glyph}</Text>;
+function TabBarIcon({ name, color }: { name: IconName; color: string }) {
+  return <Icon name={name} size={22} color={color} strokeWidth={1.8} />;
 }
 
 export default function TabsLayout() {
-  const { theme } = useTheme();
-  const colors = theme.colors;
+  const t = useTokens();
 
   return (
     <Tabs
       screenOptions={{
-        // Each tab screen renders its own <Screen title=…> header. The navigator
-        // header was an extra bar above it, showing the same title twice and
-        // eating vertical space on small phones.
         headerShown: false,
-        headerStyle: { backgroundColor: colors.surface },
-        headerTintColor: colors.text as any,
-        headerTitleStyle: { fontWeight: '700' },
-        tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.border },
-        tabBarActiveTintColor: colors.primary as any,
-        tabBarInactiveTintColor: colors.textMuted as any,
-        sceneStyle: { backgroundColor: colors.background },
+        tabBarStyle: {
+          backgroundColor: t.surface,
+          borderTopColor: t.separator,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          height: Platform.OS === 'ios' ? 88 : 64,
+          paddingTop: 8,
+          paddingBottom: Platform.OS === 'ios' ? 28 : 10,
+        },
+        tabBarActiveTintColor: t.accent,
+        tabBarInactiveTintColor: t.textSecondary,
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '600',
+          letterSpacing: 0.1,
+        },
+        sceneStyle: { backgroundColor: t.bg },
+      }}
+      screenListeners={{
+        tabPress: () => {
+          haptic('select');
+        },
       }}
     >
       <Tabs.Screen
@@ -32,23 +44,32 @@ export default function TabsLayout() {
         options={{
           title: 'Safety',
           tabBarLabel: 'Safety',
-          tabBarIcon: ({ color }) => <TabIcon glyph="◉" color={color as any} />,
+          tabBarIcon: ({ color }) => <TabBarIcon name="shield-alert" color={String(color)} />,
         }}
       />
       <Tabs.Screen
         name="contacts"
         options={{
-          title: 'Emergency contacts',
+          title: 'Contacts',
           tabBarLabel: 'Contacts',
-          tabBarIcon: ({ color }) => <TabIcon glyph="☎" color={color as any} />,
+          tabBarIcon: ({ color }) => <TabBarIcon name="contacts" color={String(color)} />,
+        }}
+      />
+      {/* Emergency helplines: always one tap away, and public (no session). */}
+      <Tabs.Screen
+        name="help"
+        options={{
+          title: 'Emergency Help',
+          tabBarLabel: 'Help',
+          tabBarIcon: ({ color }) => <TabBarIcon name="phone" color={String(color)} />,
         }}
       />
       <Tabs.Screen
         name="history"
         options={{
-          title: 'Emergency history',
+          title: 'History',
           tabBarLabel: 'History',
-          tabBarIcon: ({ color }) => <TabIcon glyph="☰" color={color as any} />,
+          tabBarIcon: ({ color }) => <TabBarIcon name="history" color={String(color)} />,
         }}
       />
       <Tabs.Screen
@@ -56,7 +77,7 @@ export default function TabsLayout() {
         options={{
           title: 'Settings',
           tabBarLabel: 'Settings',
-          tabBarIcon: ({ color }) => <TabIcon glyph="⚙" color={color as any} />,
+          tabBarIcon: ({ color }) => <TabBarIcon name="sliders" color={String(color)} />,
         }}
       />
     </Tabs>

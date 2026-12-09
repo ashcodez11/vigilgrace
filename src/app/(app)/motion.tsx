@@ -1,5 +1,7 @@
 /**
- * Motion trigger settings + live accelerometer feedback.
+ * Motion Trigger Settings — Apple-inspired accelerometer telemetry.
+ * Displays live sensor deviation, peak detection progress toward threshold,
+ * and sensitivity calibration options with foreground-only safeguards.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -9,12 +11,17 @@ import { Accelerometer } from 'expo-sensors';
 import { SENSITIVITY_PRESETS, ShakeDetectorEngine } from '@/core/motion/shake-detector';
 import type { ShakeSensitivity } from '@/core/motion/shake-detector';
 import { useSettingsStore } from '@/state/settings-store';
-import { AppButton, Badge, Banner, Card, Screen, ToggleRow } from '@/ui/components';
-import { colors, spacing } from '@/ui/theme';
+import { AppButton, Banner, Card, Screen, ToggleRow } from '@/ui/components';
+import { radius, spacing } from '@/ui/theme';
+import { haptic } from '@/ui/vigil/haptics';
+import { Icon } from '@/ui/vigil/Icon';
+import { StatusChip } from '@/ui/vigil/StatusChip';
+import { useTokens } from '@/ui/vigil/use-tokens';
 
 const SENSITIVITIES: ShakeSensitivity[] = ['low', 'medium', 'high'];
 
 export default function MotionSettingsScreen() {
+  const t = useTokens();
   const shakeEnabled = useSettingsStore((s) => s.shakeEnabled);
   const setShakeEnabled = useSettingsStore((s) => s.setShakeEnabled);
   const sensitivity = useSettingsStore((s) => s.shakeSensitivity);
@@ -54,71 +61,227 @@ export default function MotionSettingsScreen() {
   }, [shakeEnabled, sensitivity]);
 
   const preset = SENSITIVITY_PRESETS[sensitivity];
+  const peakProgress = Math.min(1, peaks / preset.minPeaks);
 
   return (
-    <Screen title="Motion trigger" subtitle="Shake-to-SOS using the accelerometer">
+    <Screen
+      title="Motion Trigger"
+      subtitle="Foreground accelerometer monitoring for emergency Shake-to-SOS"
+    >
       <ToggleRow
-        label="Enable shake-to-SOS"
-        description="When enabled, a deliberate shake triggers the same SOS flow as the big button (with countdown)."
+        label="Enable Shake-to-SOS"
+        description="Deliberate rhythmic shaking triggers the standard emergency SOS flow with full cancellation countdown."
         value={shakeEnabled}
         onValueChange={setShakeEnabled}
       />
 
+      {/* Sensitivity Calibration */}
       <Card>
-        <Text style={styles.sectionTitle}>Sensitivity</Text>
-        <View style={styles.segment}>
-          {SENSITIVITIES.map((option) => (
-            <AppButton
-              key={option}
-              label={option}
-              variant={sensitivity === option ? 'primary' : 'secondary'}
-              onPress={() => setSensitivity(option)}
-              style={styles.flex}
-            />
-          ))}
+        <View style={styles.cardHeader}>
+          <Icon name="sliders" size={18} color={t.accent} strokeWidth={2} />
+          <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>Sensitivity Preset</Text>
         </View>
-        <View style={styles.statsRow}>
-          <Badge label={`${preset.peakThresholdG} g threshold`} />
-          <Badge label={`${preset.minPeaks} peaks / ${preset.windowMs / 1000}s`} />
-          <Badge label={`${preset.cooldownMs / 1000}s cooldown`} />
+
+        <View style={styles.segment}>
+          {SENSITIVITIES.map((option) => {
+            const isSelected = sensitivity === option;
+            return (
+              <AppButton
+                key={option}
+                label={option.toUpperCase()}
+                variant={isSelected ? 'primary' : 'secondary'}
+                onPress={() => {
+                  haptic('select');
+                  setSensitivity(option);
+                }}
+                style={styles.flex}
+              />
+            );
+          })}
+        </View>
+
+        <View style={styles.specsGrid}>
+          <View style={[styles.specChip, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+            <Text style={[styles.specLabel, { color: t.textSecondary }]}>Threshold</Text>
+            <Text style={[styles.specVal, { color: t.textPrimary }]}>{preset.peakThresholdG} g</Text>
+          </View>
+          <View style={[styles.specChip, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+            <Text style={[styles.specLabel, { color: t.textSecondary }]}>Required Peaks</Text>
+            <Text style={[styles.specVal, { color: t.textPrimary }]}>{preset.minPeaks} / {preset.windowMs / 1000}s</Text>
+          </View>
+          <View style={[styles.specChip, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+            <Text style={[styles.specLabel, { color: t.textSecondary }]}>Cooldown</Text>
+            <Text style={[styles.specVal, { color: t.textPrimary }]}>{preset.cooldownMs / 1000}s</Text>
+          </View>
         </View>
       </Card>
 
+      {/* Live Accelerometer Telemetry Visualizer */}
       <Card>
-        <View style={styles.headerRow}>
-          <Text style={styles.sectionTitle}>Live sensor</Text>
-          <Badge label={shakeEnabled ? 'monitoring' : 'paused'} tone={shakeEnabled ? colors.success : colors.textMuted} />
+        <View style={styles.cardHeaderBetween}>
+          <View style={styles.cardHeaderLeft}>
+            <Icon name="activity" size={18} color={t.accent} strokeWidth={2} />
+            <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>Live Sensor Feedback</Text>
+          </View>
+          <StatusChip
+            status={shakeEnabled ? 'verified' : 'unverified'}
+            label={shakeEnabled ? 'Active' : 'Paused'}
+          />
         </View>
-        <Text style={styles.metric}>Peaks in window: {peaks}</Text>
-        <Text style={styles.metric}>Latest deviation: {lastDeviation.toFixed(2)} g</Text>
-        <Text style={styles.hint}>
-          Try shaking the phone: peaks should climb toward {preset.minPeaks} and the SOS countdown
-          should start.
+
+        {/* Progress Toward Trigger Bar */}
+        <View style={styles.progressContainer}>
+          <View style={styles.progressLabelRow}>
+            <Text style={[styles.progressLabel, { color: t.textSecondary }]}>
+              Trigger Progress ({peaks}/{preset.minPeaks} peaks)
+            </Text>
+            <Text style={[styles.progressPct, { color: t.accent }]}>
+              {Math.round(peakProgress * 100)}%
+            </Text>
+          </View>
+          <View style={[styles.progressBarTrack, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+            <View
+              style={[
+                styles.progressBarFill,
+                {
+                  backgroundColor: peakProgress >= 1 ? t.emergency : t.accent,
+                  width: `${peakProgress * 100}%`,
+                },
+              ]}
+            />
+          </View>
+        </View>
+
+        <View style={[styles.metricsBox, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+          <View style={styles.metricRow}>
+            <Text style={[styles.metricTitle, { color: t.textSecondary }]}>Latest Acceleration Deviation</Text>
+            <Text style={[styles.metricVal, { color: t.textPrimary }]}>{lastDeviation.toFixed(2)} g</Text>
+          </View>
+          <View style={styles.metricRow}>
+            <Text style={[styles.metricTitle, { color: t.textSecondary }]}>Peaks in Window</Text>
+            <Text style={[styles.metricVal, { color: t.textPrimary }]}>{peaks}</Text>
+          </View>
+        </View>
+
+        <Text style={[styles.hint, { color: t.textSecondary }]}>
+          Test by shaking the device: peaks climb toward {preset.minPeaks} to activate the SOS countdown.
         </Text>
       </Card>
 
-      <Banner tone="warning" title="Foreground only">
-        React Native/Expo does not deliver accelerometer updates while the app is backgrounded or
-        killed. Shake detection is a foreground fallback — it is NOT a reliable continuous
-        background monitor and has not been tested as one.
+      <Banner tone="info" title="False-Positive Safeguards">
+        To prevent accidental triggering in vehicles or bags: a peak must exceed {preset.peakThresholdG} g
+        deviation from Earth gravity, {preset.minPeaks} peaks must occur within {preset.windowMs / 1000}s,
+        and peaks closer than {preset.peakMinSpacingMs} ms are filtered.
       </Banner>
 
-      <Banner tone="info" title="False-positive safeguards">
-        A peak must deviate more than {preset.peakThresholdG} g from gravity, {preset.minPeaks} peaks
-        must occur within {preset.windowMs / 1000}s, peaks closer than {preset.peakMinSpacingMs} ms are
-        debounced, and every trigger enforces a {preset.cooldownMs / 1000}s cooldown. The normal SOS
-        countdown still applies, so an accidental trigger can be cancelled.
+      <Banner tone="warning" title="Foreground Sensor Boundary">
+        Expo accelerometer listeners run strictly while VigilGrace is open on screen. Background or
+        locked-device gesture detection is intentionally not claimed or supported.
       </Banner>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  sectionTitle: { color: colors.text, fontSize: 16, fontWeight: '800' },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  segment: { flexDirection: 'row', gap: spacing.sm },
-  statsRow: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' },
-  metric: { color: colors.text, fontSize: 15, fontVariant: ['tabular-nums'] },
-  hint: { color: colors.textMuted, fontSize: 13, lineHeight: 18 },
-  flex: { flex: 1 },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  cardHeaderBetween: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  cardHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  segment: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: 4,
+  },
+  flex: {
+    flex: 1,
+  },
+  specsGrid: {
+    flexDirection: 'row',
+    gap: spacing.xs + 2,
+    marginTop: 4,
+  },
+  specChip: {
+    flex: 1,
+    padding: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    gap: 2,
+  },
+  specLabel: {
+    fontSize: 10,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+  },
+  specVal: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  progressContainer: {
+    gap: 6,
+    marginTop: 4,
+  },
+  progressLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  progressLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  progressPct: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  progressBarTrack: {
+    height: 8,
+    borderRadius: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  progressBarFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  metricsBox: {
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+    marginVertical: 4,
+  },
+  metricRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  metricTitle: {
+    fontSize: 13,
+  },
+  metricVal: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  hint: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
 });

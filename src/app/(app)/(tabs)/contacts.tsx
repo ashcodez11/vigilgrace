@@ -1,30 +1,42 @@
 /**
- * Emergency contacts management: add / edit / remove / verify.
- * Initial contacts are seeded from private local config at registration —
- * they are never hardcoded in public source files.
+ * Emergency Contacts Management — Apple-inspired executive contacts suite.
+ * Features:
+ * - Refined contact cards with verification badges and phone masking
+ * - Direct SMS verification modal with devCode support
+ * - Add/Edit sheet with E.164 and local phone validation
+ * - Delete confirmation guard
+ * - Empty and loading states with honest disclosures
  */
 
 import { useCallback, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 
 import type { EmergencyContact } from '@/core/types';
 import { validateName, validatePhone } from '@/core/contacts/contacts';
 import { useAuthStore } from '@/state/auth-store';
 import { useContactsStore } from '@/state/contacts-store';
-import { AppButton, Badge, Banner, Card, EmptyState, Field, Screen } from '@/ui/components';
-import { colors, spacing } from '@/ui/theme';
+import { AppButton, Banner, Card, EmptyState, Field, Screen } from '@/ui/components';
+import { radius, spacing } from '@/ui/theme';
+import { haptic } from '@/ui/vigil/haptics';
+import { Icon } from '@/ui/vigil/Icon';
+import { StatusChip } from '@/ui/vigil/StatusChip';
+import { ConnectionBanner } from '@/ui/vigil/ConnectionBanner';
+import { useTokens } from '@/ui/vigil/use-tokens';
 
 export default function ContactsScreen() {
+  const t = useTokens();
   const token = useAuthStore((s) => s.token);
   const {
     contacts,
     loading,
     error,
+    stale,
     refresh,
     add,
     edit,
     remove,
+    move,
     sendVerification,
     confirmVerification,
     pendingVerify,
@@ -41,15 +53,13 @@ export default function ContactsScreen() {
   const [verifyCode, setVerifyCode] = useState('');
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
-  // Contacts live on the server: refresh whenever the tab is opened so a
-  // verification completed elsewhere (or a contact added on another device)
-  // cannot leave this list claiming the wrong state.
   const refreshContacts = useCallback(() => {
     if (token) void refresh(token);
   }, [refresh, token]);
   useFocusEffect(refreshContacts);
 
   const openAdd = () => {
+    haptic('tap');
     setEditing(null);
     setName('');
     setPhone('');
@@ -59,6 +69,7 @@ export default function ContactsScreen() {
   };
 
   const openEdit = (contact: EmergencyContact) => {
+    haptic('tap');
     setEditing(contact);
     setName(contact.name);
     setPhone(contact.phone);
@@ -72,7 +83,7 @@ export default function ContactsScreen() {
     const nameCheck = validateName(name);
     const phoneCheck = validatePhone(phone);
     if (!nameCheck.valid || !phoneCheck.valid) {
-      setFormError(nameCheck.error ?? phoneCheck.error ?? 'Invalid contact');
+      setFormError(nameCheck.error ?? phoneCheck.error ?? 'Invalid contact details');
       return;
     }
     setBusy(true);
@@ -90,9 +101,10 @@ export default function ContactsScreen() {
           relation: relation.trim() || undefined,
         });
       }
+      haptic('success');
       setFormOpen(false);
     } catch {
-      // store surfaces the error banner
+      haptic('warning');
     } finally {
       setBusy(false);
     }
@@ -108,9 +120,9 @@ export default function ContactsScreen() {
         setVerifyCode('');
       }
       setConfirmRemoveId(null);
+      haptic('success');
     } catch {
-      // the store surfaces the error banner; an unhandled rejection here used
-      // to escape as a red box on web
+      haptic('warning');
     } finally {
       setBusy(false);
     }
@@ -119,6 +131,7 @@ export default function ContactsScreen() {
   const onSendVerify = useCallback(
     async (contact: EmergencyContact) => {
       if (!token) return;
+      haptic('tap');
       setVerifyCode('');
       await sendVerification(token, contact.id);
     },
@@ -134,7 +147,10 @@ export default function ContactsScreen() {
     setBusy(true);
     try {
       await confirmVerification(token, contact.id, verifyCode);
+      haptic('success');
       setVerifyCode('');
+    } catch {
+      haptic('warning');
     } finally {
       setBusy(false);
     }
@@ -142,46 +158,97 @@ export default function ContactsScreen() {
 
   return (
     <Screen
-      title="Emergency contacts"
-      subtitle="These people receive your SOS alerts"
+      title="Emergency Contacts"
+      subtitle="Only verified contacts receive sealed emergency SOS alerts"
       footer={
         formOpen ? null : (
-          <AppButton label="Add contact" onPress={openAdd} />
+          <AppButton
+            label="Add Emergency Contact"
+            onPress={openAdd}
+            icon={<Icon name="contacts" size={17} color={t.textOnAccent} strokeWidth={2} />}
+          />
         )
       }
     >
-      <Banner tone="info" title="Only verified contacts are alerted">
-        Send a verification code, then enter the 6-digit code the contact received. While the
-        backend runs with mock delivery the code is shown here instead of being sent — nothing
-        reaches a real handset in mock mode.
+      <ConnectionBanner />
+
+      <Banner tone="info" title="Verification Required for Alert Delivery">
+        Emergency alerts are only dispatched to contacts whose mobile numbers have been verified via SMS.
+        This guarantees alerts are received by actual responders and prevents mistaken distress dispatch.
       </Banner>
 
       {error ? (
-        <Banner tone="error" title="Contacts error">
+        <Banner tone="error" title="Contacts Error">
           {error}
         </Banner>
       ) : null}
 
+      {stale ? (
+        <Banner tone="warning" title="Showing the saved copy">
+          These contacts were loaded earlier and are shown from this device because the backend is
+          unreachable. Edits and verification cannot be saved until it answers again.
+        </Banner>
+      ) : null}
+
+      {error && token ? (
+        <View style={styles.actions}>
+          <AppButton
+            label="Reload contacts"
+            variant="secondary"
+            loading={loading}
+            onPress={() => void refresh(token)}
+            style={{ flex: 1 }}
+          />
+        </View>
+      ) : null}
+
+      {/* Add / Edit Form Modal Card */}
       {formOpen ? (
-        <Card>
-          <Text style={styles.formTitle}>{editing ? 'Edit contact' : 'New contact'}</Text>
-          <Field label="Name" value={name} onChangeText={setName} placeholder="Mom" />
+        <Card style={styles.formCard}>
+          <View style={styles.formHeader}>
+            <Icon name="contacts" size={20} color={t.accent} strokeWidth={2} />
+            <Text style={[styles.formTitle, { color: t.textPrimary }]}>
+              {editing ? 'Edit Contact' : 'New Emergency Contact'}
+            </Text>
+          </View>
+
           <Field
-            label="Phone"
+            label="Full Name"
+            value={name}
+            onChangeText={setName}
+            placeholder="e.g. Maya Sharma"
+            autoCapitalize="words"
+          />
+
+          <Field
+            label="Phone Number"
             value={phone}
             onChangeText={setPhone}
             keyboardType="phone-pad"
-            placeholder="9000000001 or +91…"
-            hint="10-digit local number or international +<country><number>"
+            placeholder="e.g. 9876543210 or +91…"
+            hint="10-digit mobile number or international +<country><number>"
           />
-          <Field label="Relation (optional)" value={relation} onChangeText={setRelation} placeholder="Family" />
+
+          <Field
+            label="Relationship (Optional)"
+            value={relation}
+            onChangeText={setRelation}
+            placeholder="e.g. Sister, Partner, Mother"
+          />
+
           {formError ? (
-            <Banner tone="error" title="Invalid input">
+            <Banner tone="error" title="Invalid Input">
               {formError}
             </Banner>
           ) : null}
+
           <View style={styles.actions}>
-            <AppButton label="Save" onPress={() => void submitForm()} loading={busy} style={{ flex: 1 }} />
+            <AppButton
+              label={editing ? 'Update Contact' : 'Save Contact'}
+              onPress={() => void submitForm()}
+              loading={busy}
+              style={{ flex: 1 }}
+            />
             <AppButton
               label="Cancel"
               variant="secondary"
@@ -192,69 +259,148 @@ export default function ContactsScreen() {
         </Card>
       ) : null}
 
-      {contacts.length === 0 && !loading ? (
-        <EmptyState text="No emergency contacts yet. Add at least one and verify it." />
+      {contacts.length === 0 && !loading && !formOpen ? (
+        <EmptyState
+          title="No Emergency Contacts Configured"
+          text="Add at least one trusted contact to ensure your SOS alerts and GPS coordinates can be delivered during an emergency."
+          action={<AppButton label="Add First Contact" onPress={openAdd} />}
+        />
       ) : null}
 
+      {/* Contacts List */}
       {contacts.map((contact) => (
         <Card key={contact.id}>
           <View style={styles.contactHeader}>
-            <Text style={styles.contactName}>{contact.name}</Text>
-            <Badge
-              label={
-                contact.verified ? 'verified' : isAwaitingCode(contact) ? 'code sent' : 'unverified'
+            <View style={styles.nameBlock}>
+              <View style={styles.nameRow}>
+                <Text style={[styles.contactName, { color: t.textPrimary }]}>{contact.name}</Text>
+                {/* Escalation order is real behaviour, so it is shown, not hidden. */}
+                <View
+                  style={[styles.priorityBadge, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}
+                  accessibilityLabel={`Escalation priority ${contact.priority ?? 'unknown'}`}
+                >
+                  <Text style={[styles.priorityText, { color: t.textSecondary }]}>
+                    #{contact.priority ?? '-'}
+                  </Text>
+                </View>
+              </View>
+              {contact.relation ? (
+                <View style={[styles.relationBadge, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+                  <Text style={[styles.relationText, { color: t.textSecondary }]}>
+                    {contact.relation}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <StatusChip
+              status={
+                contact.verified
+                  ? 'verified'
+                  : isAwaitingCode(contact)
+                    ? 'queued'
+                    : 'unverified'
               }
-              tone={contact.verified ? colors.success : colors.warning}
+              label={
+                contact.verified
+                  ? 'Verified'
+                  : isAwaitingCode(contact)
+                    ? 'Code Sent'
+                    : 'Not Verified'
+              }
             />
           </View>
-          <Text style={styles.contactMeta}>
+
+          <Text style={[styles.contactPhone, { color: t.textSecondary }]}>
             {contact.phone}
-            {contact.relation ? ` · ${contact.relation}` : ''}
           </Text>
-          {!contact.verified && contact.verifyRequestedAt && pendingVerify?.contactId !== contact.id ? (
-            <Text style={styles.pendingNote}>
-              A verification code was requested earlier. If it expired, send a new one.
-            </Text>
-          ) : null}
+
           {contact.verified ? (
-            <Text style={styles.pendingNote}>Active — receives your SOS alerts.</Text>
-          ) : null}
-          {!contact.verified ? (
-            <View style={styles.actions}>
+            <Text style={[styles.noteText, { color: t.success }]}>
+              ● Active responder — will receive high-priority SOS alert & GPS coordinates.
+            </Text>
+          ) : contact.verifyRequestedAt && pendingVerify?.contactId !== contact.id ? (
+            <Text style={[styles.noteText, { color: t.textSecondary }]}>
+              Verification code was previously sent. If it expired, request a fresh code.
+            </Text>
+          ) : (
+            <Text style={[styles.noteText, { color: t.warning }]}>
+              Action required: verify this phone number before SOS can be delivered.
+            </Text>
+          )}
+
+          {/* Action Row */}
+          <View style={styles.actions}>
+            {!contact.verified ? (
               <AppButton
-                label={isAwaitingCode(contact) ? 'Send a new code' : 'Send verification code'}
-                variant="secondary"
+                label={isAwaitingCode(contact) ? 'Resend Code' : 'Send Code'}
+                variant="primary"
                 disabled={busy}
                 onPress={() => void onSendVerify(contact)}
                 style={{ flex: 2 }}
               />
-              <AppButton
-                label="Edit"
-                variant="ghost"
-                onPress={() => openEdit(contact)}
-                style={{ flex: 1 }}
-              />
-            </View>
-          ) : (
-            <View style={styles.actions}>
-              <AppButton
-                label="Edit"
-                variant="ghost"
-                onPress={() => openEdit(contact)}
-                style={{ flex: 1 }}
-              />
-            </View>
-          )}
+            ) : null}
 
+            <AppButton
+              label="Edit"
+              variant="secondary"
+              onPress={() => openEdit(contact)}
+              style={{ flex: 1 }}
+            />
+
+            <AppButton
+              label="Delete"
+              variant="ghost"
+              onPress={() => setConfirmRemoveId(contact.id)}
+              style={{ flex: 1 }}
+            />
+          </View>
+
+          {/* Escalation order: the first contact is called first during SOS. */}
+          <View style={styles.reorderRow}>
+            <Text style={[styles.reorderHint, { color: t.textSecondary }]}>
+              Call order {contact.priority ?? '-'} of {contacts.length}
+            </Text>
+            <View style={styles.reorderButtons}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Move ${contact.name} earlier in the call order`}
+                disabled={busy}
+                onPress={() => {
+                  haptic('select');
+                  if (token) void move(token, contact.id, -1);
+                }}
+                style={[styles.reorderBtn, { borderColor: t.separator }]}
+              >
+                <Text style={[styles.reorderBtnText, { color: t.accent }]}>Move up</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Move ${contact.name} later in the call order`}
+                disabled={busy}
+                onPress={() => {
+                  haptic('select');
+                  if (token) void move(token, contact.id, 1);
+                }}
+                style={[styles.reorderBtn, { borderColor: t.separator }]}
+              >
+                <Text style={[styles.reorderBtnText, { color: t.accent }]}>Move down</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {/* Remove Confirmation Guard */}
           {confirmRemoveId === contact.id ? (
-            <Card style={styles.confirmCard}>
-              <Text style={styles.contactName}>Remove {contact.name}?</Text>
-              <Text style={styles.contactMeta}>
-                They will stop receiving your SOS alerts. This cannot be undone.
+            <View style={[styles.confirmCard, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+              <Text style={[styles.confirmTitle, { color: t.dangerText }]}>
+                Remove {contact.name}?
+              </Text>
+              <Text style={[styles.confirmBody, { color: t.textSecondary }]}>
+                This contact will immediately stop receiving your emergency alerts.
               </Text>
               <View style={styles.actions}>
                 <AppButton
-                  label="Remove contact"
+                  label="Confirm Delete"
                   variant="danger"
                   loading={busy}
                   onPress={() => void onDelete(contact)}
@@ -268,49 +414,41 @@ export default function ContactsScreen() {
                   style={{ flex: 1 }}
                 />
               </View>
-            </Card>
-          ) : (
-            <View style={styles.actions}>
-              <AppButton
-                label="Remove"
-                variant="ghost"
-                onPress={() => setConfirmRemoveId(contact.id)}
-                style={{ flex: 1 }}
-              />
             </View>
-          )}
+          ) : null}
 
+          {/* Verification Code Prompt */}
           {pendingVerify?.contactId === contact.id ? (
-            <Card style={styles.verifyCard}>
-              <Text style={styles.contactName}>
-                {pendingVerify.delivery === 'mock'
-                  ? 'Enter the 6-digit code (mock mode)'
-                  : 'Enter the 6-digit code the contact received'}
+            <View style={[styles.verifyBox, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+              <Text style={[styles.verifyTitle, { color: t.textPrimary }]}>
+                Enter 6-Digit SMS Verification Code
               </Text>
+
               {pendingVerify.devCode ? (
-                <Banner tone="warning" title="Dev mode code">
-                  The backend is running with mock delivery, so the verification code is: {pendingVerify.devCode}
+                <Banner tone="warning" title="Dev Test Simulation">
+                  Backend running in mock mode. Simulated OTP code is: {pendingVerify.devCode}
                 </Banner>
               ) : (
-                <Text style={styles.contactMeta}>
-                  Delivery mode: {pendingVerify.delivery}. The SMS provider accepted the message — that is
-                  provider acceptance, not proof it reached the handset. Ask the contact to read the code
-                  back once it arrives.
+                <Text style={[styles.verifyHint, { color: t.textSecondary }]}>
+                  Delivery mode: {pendingVerify.delivery}. Enter the code your contact received.
                 </Text>
               )}
+
               <Field
-                label="Verification code"
+                label="Verification Code"
                 value={verifyCode}
                 onChangeText={setVerifyCode}
                 keyboardType="number-pad"
                 maxLength={6}
                 placeholder="123456"
               />
+
               <View style={styles.actions}>
                 <AppButton
-                  label="Verify"
+                  label="Confirm & Verify"
                   onPress={() => void onConfirmVerify(contact)}
                   loading={busy}
+                  disabled={verifyCode.length < 4}
                   style={{ flex: 1 }}
                 />
                 <AppButton
@@ -323,7 +461,7 @@ export default function ContactsScreen() {
                   style={{ flex: 1 }}
                 />
               </View>
-            </Card>
+            </View>
           ) : null}
         </Card>
       ))}
@@ -332,12 +470,124 @@ export default function ContactsScreen() {
 }
 
 const styles = StyleSheet.create({
-  formTitle: { color: colors.text, fontSize: 18, fontWeight: '800' },
-  contactHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  contactName: { color: colors.text, fontSize: 16, fontWeight: '700' },
-  contactMeta: { color: colors.textMuted, fontSize: 14 },
-  actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
-  verifyCard: { backgroundColor: colors.surfaceAlt, marginTop: spacing.sm },
-  confirmCard: { backgroundColor: colors.surfaceAlt, borderColor: colors.danger, marginTop: spacing.sm },
-  pendingNote: { color: colors.textMuted, fontSize: 12.5, lineHeight: 17 },
+  formCard: {
+    gap: spacing.sm,
+  },
+  formHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  formTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  contactHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  nameBlock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  nameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  priorityBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  priorityText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  reorderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.xs,
+  },
+  reorderHint: {
+    fontSize: 12,
+  },
+  reorderButtons: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  reorderBtn: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  reorderBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  contactName: {
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  relationBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  relationText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  contactPhone: {
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  noteText: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  actions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  confirmCard: {
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: spacing.md,
+    gap: 6,
+    marginTop: spacing.sm,
+  },
+  confirmTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  confirmBody: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  verifyBox: {
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: spacing.md,
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  verifyTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  verifyHint: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
 });

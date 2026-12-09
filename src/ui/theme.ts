@@ -50,6 +50,7 @@ export const statusColors: Record<string, string> = {
   'not-implemented': colors.textMuted,
   delivered: colors.success,
   simulated: colors.warning,
+  outcome_unknown: colors.warning,
   failed: colors.danger,
   pending: colors.textMuted,
   sent: colors.info,

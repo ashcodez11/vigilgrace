@@ -1,18 +1,18 @@
 import { Stack } from 'expo-router';
 
-import { useTheme } from '@/ui/theme-context';
+import { useTokens } from '@/ui/vigil/use-tokens';
 
 export default function AppLayout() {
-  const { theme } = useTheme();
-  const colors = theme.colors;
+  const t = useTokens();
 
   return (
     <Stack
       screenOptions={{
-        headerStyle: { backgroundColor: colors.surface },
-        headerTintColor: colors.text,
+        headerStyle: { backgroundColor: t.surface },
+        headerTintColor: t.textPrimary,
         headerTitleStyle: { fontWeight: '700' },
-        contentStyle: { backgroundColor: colors.background },
+        headerShadowVisible: false,
+        contentStyle: { backgroundColor: t.bg },
       }}
     >
       {/* Primary screens live in the (tabs) group, which renders the tab bar. */}
@@ -27,6 +27,9 @@ export default function AppLayout() {
       <Stack.Screen name="security" options={{ title: '' }} />
       <Stack.Screen name="profile" options={{ title: '' }} />
       <Stack.Screen name="design-system" options={{ title: '' }} />
+      <Stack.Screen name="safe-locations" options={{ title: '' }} />
+      <Stack.Screen name="safe-routes" options={{ title: '' }} />
+      <Stack.Screen name="support" options={{ title: '' }} />
     </Stack>
   );
 }

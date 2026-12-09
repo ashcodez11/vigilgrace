@@ -16,6 +16,7 @@ const STATUS: Record<string, { label: string; tone: ChipTone }> = {
   queued: { label: 'Queued', tone: 'info' },
   pending: { label: 'Pending', tone: 'neutral' },
   simulated: { label: 'Simulated', tone: 'warning' },
+  outcome_unknown: { label: 'Outcome unknown', tone: 'warning' },
   failed: { label: 'Failed', tone: 'danger' },
   verified: { label: 'Verified', tone: 'success' },
   unverified: { label: 'Not verified', tone: 'warning' },
