@@ -21,8 +21,8 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createServer } from 'node:net';
 import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -61,27 +61,27 @@ vi.mock('expo-location', () => ({
   Accuracy: { High: 6 },
 }));
 
-import Constants from 'expo-constants';
-import { sealAlertEnvelope, type SealedEnvelope } from '@/core/crypto/envelope';
 import { fromBase64, toBase64 } from '@/core/crypto/bytes';
+import { sealAlertEnvelope, type SealedEnvelope } from '@/core/crypto/envelope';
 import { generateKemKeyPair, generateSignatureKeyPair } from '@/core/crypto/pqc';
 import { buildEvidenceRecord } from '@/core/evidence/integrity';
 import type { EmergencyAlertPayload, SosTriggerSource } from '@/core/types';
 import {
-  ApiError,
-  attachEvidence,
-  createContact,
-  fetchServerCrypto,
-  listAlerts,
-  registerUser,
-  requestContactVerification,
-  submitAlertEnvelope,
-  uploadPublicKeys,
-  verifyContact,
+    ApiError,
+    attachEvidence,
+    createContact,
+    fetchServerCrypto,
+    listAlerts,
+    registerUser,
+    requestContactVerification,
+    submitAlertEnvelope,
+    uploadPublicKeys,
+    verifyContact,
 } from '@/services/backend';
 import { loadOrCreateIdentity } from '@/services/identity-keys';
 import { saveSession } from '@/services/session';
 import { dispatchSos, generateAlertId } from '@/services/sos-service';
+import Constants from 'expo-constants';
 
 /** Deterministic-enough RNG for sealing in tests (never used for real alerts). */
 function seededRandom(seed: number) {
@@ -211,7 +211,11 @@ async function seal(
     payload,
     serverKemPublicKey: fromBase64(kemPublicKeyB64),
     signer,
-    random: seededRandom(7),
+    // A CSPRNG, exactly like the shipped app (src/services/random.ts). Sealing
+    // with a fixed seed here would reuse the same ML-KEM message randomness and
+    // the same AES-GCM nonce for two different alerts, which is a real
+    // confidentiality break — and the server's key/nonce guard now refuses it.
+    random: (length) => new Uint8Array(randomBytes(length)),
   });
 }
 
@@ -229,6 +233,15 @@ describe('SOS delivery end to end (app ⇄ real backend over HTTP)', () => {
     backend = await startBackend({
       VIGILGRACE_SMS_PROVIDER: 'mock',
       VIGILGRACE_ALLOW_MOCK: '1',
+      // This suite shares ONE backend process across every test, so it makes far
+      // more accounts than a real device ever would. The limiter is production
+      // default-on and is covered by its own tests
+      // (backend/server/test/rate-limit.test.js); here it is widened rather than
+      // disabled, so the real 429 path still exists if a test accidentally slams
+      // an endpoint.
+      VIGILGRACE_RATE_LIMIT_AUTHREGISTER: '200',
+      VIGILGRACE_RATE_LIMIT_AUTHCREDENTIAL: '200',
+      VIGILGRACE_RATE_LIMIT_OTPSEND: '200',
     });
   }, 40_000);
 
@@ -362,8 +375,10 @@ describe('SOS delivery end to end (app ⇄ real backend over HTTP)', () => {
     expect((tamperedFailure as ApiError).status).toBe(400);
     expect((tamperedFailure as Error).message).toMatch(/signature is not valid/i);
 
-    // Correctly signed, but sealed to a KEM key the server does not own: the
-    // signature passes and decryption fails.
+    // Correctly signed, but sealed to a KEM key the server never published.
+    // In v2 the envelope names the key it was sealed to, so the backend can say
+    // precisely what went wrong — and hand the client the one recovery it needs:
+    // refresh the key and re-seal under the same alertId.
     const foreignKem = generateKemKeyPair(seededRandom(21));
     const unopenable = await seal(generateAlertId(), user.id, identity.dsa, {
       kemPublicKeyB64: toBase64(foreignKem.publicKey),
@@ -371,7 +386,8 @@ describe('SOS delivery end to end (app ⇄ real backend over HTTP)', () => {
     const unopenableFailure = await capture(submitAlertEnvelope(token, unopenable));
     expect(unopenableFailure).toBeInstanceOf(ApiError);
     expect((unopenableFailure as ApiError).status).toBe(400);
-    expect((unopenableFailure as Error).message).toMatch(/could not be opened/i);
+    expect((unopenableFailure as ApiError).code).toBe('unknown-key-version');
+    expect((unopenableFailure as Error).message).toMatch(/fetch the current key and retry/i);
 
     const { alerts } = await listAlerts(token);
     expect(alerts).toHaveLength(0);

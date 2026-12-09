@@ -10,6 +10,8 @@
  * Test key material only: nothing here touches a real identity or a real handset.
  */
 
+import { createHash } from 'node:crypto';
+
 import { gcm } from '@noble/ciphers/aes.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -49,42 +51,70 @@ export function canonicalJson(value) {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
 }
 
-export function sealEnvelope({ payload, serverKemPublicKey, signer, random = seededRandom(7) }) {
+export function keyIdForKemPublicKey(publicKey) {
+  return createHash('sha256').update(publicKey).digest().subarray(0, 8).toString('hex');
+}
+
+/**
+ * Seal one envelope.
+ *
+ * Defaults to the CURRENT wire format (v2: kid + iat + exp inside the signature).
+ * `{ version: 1 }` produces the legacy format so the transition path can be tested.
+ * `nowMs`, `ttlMs` and `serverKeyId` are injectable so expiry/replay/rotation tests
+ * are deterministic instead of sleeping.
+ */
+export function sealEnvelope({
+  payload,
+  serverKemPublicKey,
+  signer,
+  random = seededRandom(7),
+  version = 2,
+  nowMs = Date.now(),
+  ttlMs = 900_000,
+  serverKeyId,
+}) {
   const plaintext = new TextEncoder().encode(canonicalJson(payload));
   const msgRand = random(ml_kem768.lengths.msgRand);
   const { cipherText, sharedSecret } = ml_kem768.encapsulate(serverKemPublicKey, msgRand);
   const key = hkdf(sha256, sharedSecret, sha256(serverKemPublicKey), HKDF_INFO, 32);
   const nonce = random(12);
-  const aad = new TextEncoder().encode(`vigilgrace/sos/envelope/v1|${payload.alertId}`);
+  const aad = new TextEncoder().encode(`vigilgrace/sos/envelope/v${version}|${payload.alertId}`);
   const ciphertext = gcm(key, nonce, aad).encrypt(plaintext);
 
   const unsigned = {
-    v: 1,
+    v: version,
     alertId: payload.alertId,
     kem: 'ml-kem-768',
     sigAlg: 'ml-dsa-65',
     aead: 'aes-256-gcm',
     hashAlg: 'sha-256',
+    ...(version >= 2
+      ? {
+          kid: serverKeyId ?? keyIdForKemPublicKey(serverKemPublicKey),
+          iat: nowMs,
+          exp: nowMs + ttlMs,
+        }
+      : {}),
     kemCipherTextB64: b64(cipherText),
     nonceB64: b64(nonce),
     ctB64: b64(ciphertext),
     signerPubB64: b64(signer.publicKey),
     payloadHashB64: b64(sha256(plaintext)),
   };
-  const signingInput = new TextEncoder().encode(
-    [
-      unsigned.v,
-      unsigned.alertId,
-      unsigned.kem,
-      unsigned.sigAlg,
-      unsigned.aead,
-      unsigned.hashAlg,
-      unsigned.kemCipherTextB64,
-      unsigned.nonceB64,
-      unsigned.ctB64,
-      unsigned.signerPubB64,
-      unsigned.payloadHashB64,
-    ].join('|'),
-  );
+  const fields = [
+    unsigned.v,
+    unsigned.alertId,
+    unsigned.kem,
+    unsigned.sigAlg,
+    unsigned.aead,
+    unsigned.hashAlg,
+    unsigned.kemCipherTextB64,
+    unsigned.nonceB64,
+    unsigned.ctB64,
+    unsigned.signerPubB64,
+    unsigned.payloadHashB64,
+  ];
+  if (version >= 2) fields.push(unsigned.kid, String(unsigned.iat), String(unsigned.exp));
+  const signingInput = new TextEncoder().encode(fields.join('|'));
   return { ...unsigned, sigB64: b64(ml_dsa65.sign(signingInput, signer.secretKey)) };
 }

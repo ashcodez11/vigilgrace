@@ -59,7 +59,7 @@ describe('evidence integrity', () => {
       uploaded: true,
       contentForHash: '{"latitude":1}',
     });
-    const signatureB64 = signEvidenceRecord(record, keys.secretKey);
+    const signatureB64 = signEvidenceRecord(record, keys.secretKey, random);
     expect(verifyEvidenceRecordSignature(record, signatureB64, keys.publicKey)).toBe(true);
 
     const tampered = { ...record, createdAt: '2026-10-14T10:00:00.000Z' };

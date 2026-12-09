@@ -52,6 +52,7 @@ async function request(base, method, path, body, token) {
 
 const post = (base, path, body, token) => request(base, 'POST', path, body, token);
 const get = (base, path, token) => request(base, 'GET', path, undefined, token);
+const del = (base, path, token) => request(base, 'DELETE', path, undefined, token);
 
 /** Register an account, publish a client identity keypair, return a handle. */
 async function registerUser(base, seed = 1) {
@@ -164,7 +165,10 @@ describe('accepting a sealed alert', () => {
     });
     const refused = await post(base, '/alerts', { envelope }, token);
     assert.equal(refused.status, 400, JSON.stringify(refused.body));
-    assert.match(refused.body.error, /could not be opened/);
+    // v2 stamps the key it was sealed to, so a foreign key is recognised as an
+    // unknown key version instead of failing later inside decapsulation.
+    assert.equal(refused.body.code, 'unknown-key-version');
+    assert.match(refused.body.error, /current key and retry/);
   });
 
   it('refuses an envelope signed with a key that is not registered', async () => {
@@ -221,6 +225,244 @@ describe('accepting a sealed alert', () => {
   });
 });
 
+describe('alert intake: freshness, replay and rate limiting over HTTP', () => {
+  it('refuses an envelope outside its accepted lifetime, recording nothing', async () => {
+    const { base, store } = await startServer(MOCK_ENV);
+    const { token, user, signer } = await registerUser(base, 21);
+    await addVerifiedContact(base, token);
+    const kem = await serverKemKey(base);
+
+    // TTL (15 min) + skew (2 min) in the past: no sleep needed, the seal clock
+    // is the claim under test and the server clock is the referee.
+    const stale = sealEnvelope({
+      payload: payloadFor('a_expired', user.id),
+      serverKemPublicKey: kem,
+      signer,
+      random: seededRandom(21),
+      nowMs: Date.now() - 17 * 60 * 1000,
+    });
+    const refused = await post(base, '/alerts', { envelope: stale }, token);
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, 'expired');
+    assert.match(refused.body.error, /lifetime/i);
+    assert.equal(store.data.alerts.length, 0, 'an expired alert must not be recorded or dispatched');
+
+    // The same content sealed freshly is accepted: the refusal is about the
+    // stamp, not about the payload.
+    const fresh = sealEnvelope({
+      payload: payloadFor('a_expired', user.id),
+      serverKemPublicKey: kem,
+      signer,
+      random: seededRandom(22),
+    });
+    const accepted = await post(base, '/alerts', { envelope: fresh }, token);
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  });
+
+  it('refuses an envelope stamped in the future beyond the allowed skew', async () => {
+    const { base, store } = await startServer(MOCK_ENV);
+    const { token, user, signer } = await registerUser(base, 23);
+    await addVerifiedContact(base, token);
+    const kem = await serverKemKey(base);
+
+    const future = sealEnvelope({
+      payload: payloadFor('a_future', user.id),
+      serverKemPublicKey: kem,
+      signer,
+      random: seededRandom(23),
+      nowMs: Date.now() + 10 * 60 * 1000,
+    });
+    const refused = await post(base, '/alerts', { envelope: future }, token);
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, 'issued-in-future');
+    assert.equal(store.data.alerts.length, 0);
+  });
+
+  it('refuses a second message that reuses the AEAD key+nonce of a consumed one', async () => {
+    // A deterministic or buggy client that reuses its random stream produces two
+    // messages under ONE AES-GCM key/nonce. The first is accepted; the second is
+    // refused before decryption — AES-GCM confidentiality degrades silently if
+    // both are ever processed.
+    const { base, store } = await startServer(MOCK_ENV);
+    const { token, user, signer } = await registerUser(base, 24);
+    await addVerifiedContact(base, token);
+    const kem = await serverKemKey(base);
+
+    // Same seed, two generators: exactly what a deterministic (broken) client
+    // does — every seal draws the same "random" bytes.
+    const first = sealEnvelope({
+      payload: payloadFor('a_nonce1', user.id),
+      serverKemPublicKey: kem,
+      signer,
+      random: seededRandom(24),
+    });
+    const second = sealEnvelope({
+      payload: payloadFor('a_nonce2', user.id),
+      serverKemPublicKey: kem,
+      signer,
+      random: seededRandom(24),
+    });
+    // Identical KEM ciphertext and nonce, different plaintext/alertId.
+    assert.equal(first.kemCipherTextB64, second.kemCipherTextB64);
+    assert.equal(first.nonceB64, second.nonceB64);
+
+    const ok = await post(base, '/alerts', { envelope: first }, token);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+
+    const refused = await post(base, '/alerts', { envelope: second }, token);
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, 'replay-detected');
+    assert.equal(store.data.alerts.length, 1);
+    assert.equal(store.data.alerts[0].id, 'a_nonce1');
+  });
+
+  it('answers a byte-identical resubmission as a duplicate, not a second delivery', async () => {
+    const { base, store } = await startServer(MOCK_ENV);
+    const { token, user, signer } = await registerUser(base, 25);
+    await addVerifiedContact(base, token);
+    const kem = await serverKemKey(base);
+
+    const envelope = sealEnvelope({
+      payload: payloadFor('a_replay', user.id),
+      serverKemPublicKey: kem,
+      signer,
+      random: seededRandom(25),
+    });
+    const first = await post(base, '/alerts', { envelope }, token);
+    assert.equal(first.status, 200);
+    const again = await post(base, '/alerts', { envelope }, token);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.duplicate, true);
+    assert.deepEqual(again.body.report, first.body.report);
+    assert.equal(store.data.alerts.length, 1, 'replay must not create a second incident');
+  });
+
+  it('rate-limits alert intake per user and answers 429 with Retry-After', async () => {
+    // The class limit is dropped to 2 for this server only; the retry ladder of
+    // a real SOS (max 6 attempts) is tested against the DEFAULT limit elsewhere.
+    const { base } = await startServer({ ...MOCK_ENV, VIGILGRACE_RATE_LIMIT_ALERTS: '2' });
+    const { token, user, signer } = await registerUser(base, 26);
+    await addVerifiedContact(base, token);
+    const kem = await serverKemKey(base);
+
+    const sealOne = (i) =>
+      sealEnvelope({
+        payload: payloadFor(`a_rate_${i}`, user.id),
+        serverKemPublicKey: kem,
+        signer,
+        random: seededRandom(100 + i),
+      });
+
+    const hits = [];
+    for (let i = 1; i <= 4; i += 1) {
+      const response = await fetch(`${base}/alerts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ envelope: sealOne(i) }),
+      });
+      hits.push({
+        status: response.status,
+        retryAfter: response.headers.get('retry-after'),
+        body: await response.json().catch(() => null),
+      });
+    }
+    assert.equal(hits[0].status, 200);
+    assert.equal(hits[1].status, 200);
+    assert.equal(hits[2].status, 429, JSON.stringify(hits[2].body));
+    assert.equal(hits[2].body.code, 'rate-limited');
+    assert.ok(Number.parseInt(hits[2].retryAfter, 10) > 0, '429 must carry a usable Retry-After');
+    assert.equal(hits[3].status, 429);
+  });
+
+  it('rate limits are per route class — alert traffic cannot starve health reads', async () => {
+    const { base } = await startServer({ ...MOCK_ENV, VIGILGRACE_RATE_LIMIT_ALERTS: '1' });
+    const { token, user, signer } = await registerUser(base, 27);
+    await addVerifiedContact(base, token);
+    const kem = await serverKemKey(base);
+    const envelope = sealEnvelope({
+      payload: payloadFor('a_class1', user.id),
+      serverKemPublicKey: kem,
+      signer,
+      random: seededRandom(111),
+    });
+    assert.equal((await post(base, '/alerts', { envelope }, token)).status, 200);
+    const blocked = await post(
+      base,
+      '/alerts',
+      { envelope: sealEnvelope({ payload: payloadFor('a_class2', user.id), serverKemPublicKey: kem, signer, random: seededRandom(112) }) },
+      token,
+    );
+    assert.equal(blocked.status, 429);
+    const health = await get(base, '/health');
+    assert.equal(health.status, 200, 'the alerts bucket must not leak into general reads');
+  });
+});
+
+describe('alert history deletion', () => {
+  /** Register a user with a verified contact and one accepted alert. */
+  async function seedAlert(base, seed, alertId) {
+    const handle = await registerUser(base, seed);
+    await addVerifiedContact(base, handle.token);
+    const kem = await serverKemKey(base);
+    const envelope = sealEnvelope({
+      payload: payloadFor(alertId, handle.user.id),
+      serverKemPublicKey: kem,
+      signer: handle.signer,
+      random: seededRandom(seed),
+    });
+    const accepted = await post(base, '/alerts', { envelope }, handle.token);
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+    return { ...handle, alertId };
+  }
+
+  it('requires a session and refuses to delete another user\u2019s alert', async () => {
+    const { base } = await startServer(MOCK_ENV);
+    const mine = await seedAlert(base, 31, 'a_del_mine');
+
+    assert.equal((await del(base, '/alerts/a_del_mine')).status, 401);
+    const intruder = await registerUser(base, 32);
+    const refused = await del(base, '/alerts/a_del_mine', intruder.token);
+    assert.equal(refused.status, 404, 'a foreign alert must not be distinguishable from a missing one');
+    assert.ok(mine);
+  });
+
+  it('deletes the record, cancels the delivery jobs and empties history', async () => {
+    const { base, store } = await startServer(MOCK_ENV);
+    const { token, alertId } = await seedAlert(base, 33, 'a_del_one');
+    assert.equal(store.data.alerts.length, 1);
+    assert.ok(store.data.deliveryJobs.some((j) => j.alertId === alertId), 'the send created jobs');
+
+    const done = await del(base, `/alerts/${alertId}`, token);
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.equal(done.body.ok, true);
+    assert.equal(done.body.deleted, true);
+    assert.ok(done.body.cancelledRetries >= 1);
+    assert.match(done.body.note, /cannot be recalled/i, 'the response must not pretend delivered messages vanish');
+
+    assert.equal(store.data.alerts.length, 0);
+    assert.equal(store.data.deliveryJobs.filter((j) => j.alertId === alertId).length, 0);
+    const history = await get(base, '/alerts', token);
+    assert.deepEqual(history.body.alerts, []);
+    assert.equal((await get(base, `/alerts/${alertId}`, token)).status, 404);
+  });
+
+  it('clear-all only touches the caller\u2019s alerts', async () => {
+    const { base, store } = await startServer(MOCK_ENV);
+    const one = await seedAlert(base, 34, 'a_del_u1');
+    const two = await seedAlert(base, 35, 'a_del_u2');
+    assert.equal(store.data.alerts.length, 2);
+
+    const cleared = await del(base, '/alerts', one.token);
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.deleted, 1);
+
+    assert.equal(store.data.alerts.length, 1);
+    assert.equal(store.data.alerts[0].id, two.alertId, "the other user's history is untouched");
+    const remaining = await get(base, '/alerts', two.token);
+    assert.equal(remaining.body.alerts.length, 1);
+  });
+});
+
 describe('delivery reporting and history', () => {
   it('records the alert, reports simulated delivery and keeps the digest and envelope', async () => {
     const { base, store } = await startServer(MOCK_ENV);
@@ -260,7 +502,12 @@ describe('delivery reporting and history', () => {
     assert.equal(stored.id, 'a_ok');
     assert.equal(stored.payloadHashB64, envelope.payloadHashB64);
     assert.equal(stored.envelope.sigB64, envelope.sigB64, 'the signed envelope is kept for audit');
-    assert.deepEqual(stored.location, { latitude: 12.9716, longitude: 77.5946 });
+    // The stored record keeps accuracy and fix time (a responder needs to know how
+    // fresh and how coarse the position was); the history endpoint still strips them.
+    assert.equal(stored.location.latitude, 12.9716);
+    assert.equal(stored.location.longitude, 77.5946);
+    assert.equal(stored.location.accuracyMeters, 8);
+    assert.equal(stored.location.timestamp, payload.location.timestamp);
     // Evidence is metadata only; the raw content never reaches the store.
     assert.equal(stored.evidence.length, 1);
     assert.equal('contentForHash' in stored.evidence[0], false);
