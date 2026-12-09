@@ -7,13 +7,13 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import {
-  ACOUSTIC_PRESETS,
-  DEFAULT_ACOUSTIC_CONFIG,
-  type AcousticConfig,
-  type VoiceSensitivity,
-} from '@/core/voice/acoustic-analyzer';
 import { SENSITIVITY_PRESETS, type ShakeSensitivity } from '@/core/motion/shake-detector';
+import {
+    ACOUSTIC_PRESETS,
+    DEFAULT_ACOUSTIC_CONFIG,
+    type AcousticConfig,
+    type VoiceSensitivity,
+} from '@/core/voice/acoustic-analyzer';
 import { jsonFileStorage } from '@/services/json-storage';
 import type { ThemeId } from '@/ui/theme-context';
 
@@ -55,10 +55,17 @@ export const useSettingsStore = create<SettingsState>()(
       voiceRequireCorroboration: true,
       voiceKeywords: DEFAULT_ACOUSTIC_CONFIG.keywords,
       evidenceRecordingConsent: false,
-      themeId: 'gothic-noir',
+      themeId: 'black-cherry',
 
+      // Clamped, and NaN-safe: a non-finite value would otherwise become the
+      // countdown and leave the SOS machine waiting on `setTimeout(fn, NaN)`,
+      // which fires immediately — a silent loss of the accidental-trigger guard.
       setCountdownSeconds: (seconds) =>
-        set({ countdownSeconds: Math.max(0, Math.min(30, Math.round(seconds))) }),
+        set({
+          countdownSeconds: Number.isFinite(seconds)
+            ? Math.max(0, Math.min(30, Math.round(seconds)))
+            : 10,
+        }),
       setShakeEnabled: (shakeEnabled) => set({ shakeEnabled }),
       setShakeSensitivity: (shakeSensitivity) => set({ shakeSensitivity }),
       setVoiceEnabled: (voiceEnabled) => set({ voiceEnabled }),

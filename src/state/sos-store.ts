@@ -13,11 +13,25 @@
 
 import { create } from 'zustand';
 
+import { transitionEvents } from '@/core/incidents/incident-events';
+import {
+    pendingAction,
+    recoverableIncidents,
+    toPendingIncident,
+    type PendingIncident,
+} from '@/core/sos/pending-incidents';
 import { SosMachine, type SosState } from '@/core/sos/sos-machine';
 import type { SosTriggerSource } from '@/core/types';
+import {
+    clearPendingIncident,
+    loadPendingIncidents,
+    recordPendingIncident,
+} from '@/services/incident-queue';
+import { recordIncidentEvents } from '@/services/incident-log';
 import { notify } from '@/services/notifications';
 import { dispatchSos, generateAlertId } from '@/services/sos-service';
 import { useSettingsStore } from './settings-store';
+import { useSyncStore } from './sync-store';
 
 const realScheduler = {
   now: () => Date.now(),
@@ -39,6 +53,11 @@ export const IDLE_STATE: SosState = {
 interface SosStoreState {
   state: SosState;
   machine: SosMachine | null;
+  /**
+   * Incidents found on disk at launch that never reached the backend. Shown so
+   * an emergency is never silently lost to a process death.
+   */
+  recovered: PendingIncident[];
 
   init: () => void;
   trigger: (source: SosTriggerSource) => void;
@@ -46,6 +65,10 @@ interface SosStoreState {
   confirmNow: () => void;
   retry: () => void;
   reset: () => void;
+  /** Remove a recovered record the user has acknowledged. */
+  dismissRecovered: (alertId: string) => Promise<void>;
+  /** Re-read the durable queue (e.g. after returning to the app). */
+  refreshRecovered: () => Promise<void>;
 }
 
 function describeOutcome(state: SosState): { title: string; body: string } | null {
@@ -80,9 +103,14 @@ function describeOutcome(state: SosState): { title: string; body: string } | nul
 export const useSosStore = create<SosStoreState>((set, get) => ({
   state: IDLE_STATE,
   machine: null,
+  recovered: [],
 
   init: () => {
     if (get().machine) return;
+    // Surface anything an earlier process left unfinished. Never auto-send: a
+    // stored countdown may have been cancelled and a stored submission may
+    // already have reached a provider.
+    void get().refreshRecovered();
     const machine = new SosMachine({
       scheduler: realScheduler,
       countdownMs: useSettingsStore.getState().countdownSeconds * 1000,
@@ -90,10 +118,47 @@ export const useSosStore = create<SosStoreState>((set, get) => ({
         dispatchSos({ alertId, source, signals: { attempt } }),
       generateId: generateAlertId,
       onUpdate: (state) => {
+        const previous = get().state;
         set({ state });
+
+        // Local-first incident timeline. Written before any network call, so an
+        // outage delays the mirror but can never lose the record.
+        const events = transitionEvents({
+          previous: previous.alertId === state.alertId ? previous : null,
+          next: state,
+          now: Date.now(),
+          newId: generateAlertId,
+        });
+        if (events.length > 0) {
+          void recordIncidentEvents(events).then(() => {
+            // Mirror only at a terminal state: batching there keeps the
+            // countdown/sending churn off the network entirely. The drain is
+            // fire-and-forget and never awaited by the SOS path, so a cloud or
+            // network failure cannot delay or block activation.
+            if (['delivered', 'failed', 'cancelled'].includes(state.status)) {
+              void useSyncStore.getState().run();
+            }
+          });
+        }
         const message = describeOutcome(state);
         if (message) {
           void notify(message.title, message.body, { data: { alertId: state.alertId } });
+        }
+
+        // Durable record: written while an alert is unresolved, removed once the
+        // backend owns it or the user cancelled.
+        const action = pendingAction(state);
+        if (action === 'save' && state.alertId) {
+          const incident = toPendingIncident(state, Date.now());
+          if (incident) {
+            void recordPendingIncident(incident).then((list) =>
+              set({ recovered: recoverableIncidents(list) }),
+            );
+          }
+        } else if (action === 'remove' && state.alertId) {
+          void clearPendingIncident(state.alertId).then((list) =>
+            set({ recovered: recoverableIncidents(list) }),
+          );
         }
       },
     });
@@ -114,5 +179,15 @@ export const useSosStore = create<SosStoreState>((set, get) => ({
 
   reset: () => {
     get().machine?.reset();
+  },
+
+  dismissRecovered: async (alertId) => {
+    const list = await clearPendingIncident(alertId);
+    set({ recovered: recoverableIncidents(list) });
+  },
+
+  refreshRecovered: async () => {
+    const list = await loadPendingIncidents();
+    set({ recovered: recoverableIncidents(list) });
   },
 }));

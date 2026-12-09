@@ -21,6 +21,15 @@ export const DEFAULT_BACKEND_PORT = 4001;
 export const ANDROID_EMULATOR_HOST = '10.0.2.2';
 
 export class ApiError extends Error {
+  /**
+   * Machine-readable reason from the backend (see `fail()` in the server's
+   * http util). Callers branch on this instead of matching English prose, so a
+   * reworded message can never silently break a recovery path — e.g.
+   * `unknown-key-version` means "refresh the server key and re-seal the SAME
+   * alert", which is the difference between a rotated backend and a lost SOS.
+   */
+  readonly code: string | null;
+
   constructor(
     message: string,
     readonly status: number,
@@ -28,6 +37,8 @@ export class ApiError extends Error {
   ) {
     super(message);
     this.name = 'ApiError';
+    const raw = (body as { code?: unknown } | undefined)?.code;
+    this.code = typeof raw === 'string' ? raw : null;
   }
 }
 

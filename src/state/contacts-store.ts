@@ -9,12 +9,43 @@ import {
   createContact,
   deleteContact,
   listContacts,
+  reorderContacts,
   requestContactVerification,
   updateContact,
   verifyContact,
   type SendVerifyResponse,
 } from '@/services/backend';
 import { ApiError } from '@/services/api';
+import { getSecureItem, setSecureItem } from '@/services/secure-store';
+
+/**
+ * Last successfully-loaded contact list.
+ *
+ * Contacts are the one thing the user needs while the backend is unreachable:
+ * they have to know who will (and will not) be alerted. Losing the list to a
+ * dropped Wi-Fi link made the screen look like the contacts had been deleted, so
+ * the last server answer is cached and shown explicitly as an offline copy.
+ */
+const CONTACTS_CACHE_KEY = 'contactsCache';
+
+async function readCachedContacts(): Promise<EmergencyContact[]> {
+  try {
+    const raw = await getSecureItem(CONTACTS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as EmergencyContact[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeCachedContacts(contacts: EmergencyContact[]): Promise<void> {
+  try {
+    await setSecureItem(CONTACTS_CACHE_KEY, JSON.stringify(contacts));
+  } catch {
+    // A cache miss must never make a successful request look like a failure.
+  }
+}
 
 /**
  * Delivery modes that mean the backend really handed a code to a provider.
@@ -31,6 +62,8 @@ interface ContactsState {
   contacts: EmergencyContact[];
   loading: boolean;
   error: string | null;
+  /** True when `contacts` came from the device cache, not the backend. */
+  stale: boolean;
   pendingVerify: { contactId: string; delivery: string; devCode?: string } | null;
 
   refresh: (token: string) => Promise<void>;
@@ -42,6 +75,8 @@ interface ContactsState {
     input: { name?: string; phone?: string; relation?: string },
   ) => Promise<void>;
   remove: (token: string, id: string) => Promise<void>;
+  /** Move a contact one place up (-1) or down (+1) in the escalation order. */
+  move: (token: string, id: string, direction: -1 | 1) => Promise<void>;
   sendVerification: (token: string, id: string) => Promise<SendVerifyResponse | null>;
   confirmVerification: (token: string, id: string, code: string) => Promise<boolean>;
   clearPendingVerify: () => void;
@@ -52,15 +87,24 @@ export const useContactsStore = create<ContactsState>((set, get) => ({
   contacts: [],
   loading: false,
   error: null,
+  stale: false,
   pendingVerify: null,
 
   refresh: async (token) => {
     set({ loading: true, error: null });
     try {
       const { contacts } = await listContacts(token);
-      set({ contacts, loading: false });
+      set({ contacts, loading: false, stale: false });
+      void writeCachedContacts(contacts);
     } catch (err) {
-      set({ loading: false, error: (err as Error).message });
+      const cached = await readCachedContacts();
+      set({
+        loading: false,
+        error: (err as Error).message,
+        // Keep the newest information available, but label it honestly.
+        contacts: cached.length > 0 ? cached : get().contacts,
+        stale: cached.length > 0,
+      });
     }
   },
 
@@ -91,7 +135,12 @@ export const useContactsStore = create<ContactsState>((set, get) => ({
     set({ error: null });
     try {
       const { contact } = await createContact(token, input);
-      set({ contacts: [...get().contacts, contact] });
+      // New contacts are appended with the last priority; keep the list ordered.
+      set({
+        contacts: [...get().contacts, contact].sort(
+          (a, b) => (a.priority ?? 99) - (b.priority ?? 99),
+        ),
+      });
     } catch (err) {
       set({ error: (err as Error).message });
       throw err;
@@ -113,10 +162,51 @@ export const useContactsStore = create<ContactsState>((set, get) => ({
     set({ error: null });
     try {
       await deleteContact(token, id);
-      set({ contacts: get().contacts.filter((c) => c.id !== id) });
+      // The server renumbers after a delete; mirror that locally so the UI and
+      // the next escalation agree without a refetch.
+      const remaining = get().contacts.filter((c) => c.id !== id);
+      set({ contacts: remaining.map((c, index) => ({ ...c, priority: index + 1 })) });
     } catch (err) {
       set({ error: (err as Error).message });
       throw err;
+    }
+  },
+
+  move: async (token, id, direction) => {
+    const current = get().contacts;
+    const sorted = current
+      .map((contact, index) => ({ contact, index }))
+      .sort(
+        (a, b) =>
+          (a.contact.priority ?? a.index + 1) - (b.contact.priority ?? b.index + 1) ||
+          a.index - b.index,
+      )
+      .map((entry) => entry.contact);
+
+    const from = sorted.findIndex((c) => c.id === id);
+    const to = from + direction;
+    if (from < 0 || to < 0 || to >= sorted.length) return;
+
+    const next = [...sorted];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+
+    // Optimistic: the new order is what the user just asked for. A failure rolls
+    // it back, so the list never shows an order the server did not accept.
+    const previous = current;
+    set({
+      contacts: next.map((c, index) => ({ ...c, priority: index + 1 })),
+      error: null,
+    });
+    try {
+      const { contacts } = await reorderContacts(
+        token,
+        next.map((c) => c.id),
+      );
+      set({ contacts });
+      void writeCachedContacts(contacts);
+    } catch (err) {
+      set({ contacts: previous, error: (err as Error).message });
     }
   },
 
@@ -176,5 +266,5 @@ export const useContactsStore = create<ContactsState>((set, get) => ({
   },
 
   clearPendingVerify: () => set({ pendingVerify: null }),
-  reset: () => set({ contacts: [], loading: false, error: null, pendingVerify: null }),
+  reset: () => set({ contacts: [], loading: false, error: null, stale: false, pendingVerify: null }),
 }));

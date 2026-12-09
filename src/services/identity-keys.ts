@@ -8,8 +8,8 @@
  * never leave the device.
  */
 
-import { toBase64, fromBase64, type RandomSource } from '@/core/crypto/bytes';
-import { type SignatureKeyPair, type KemKeyPair } from '@/core/crypto/pqc';
+import { fromBase64, toBase64, type RandomSource } from '@/core/crypto/bytes';
+import { type KemKeyPair, type SignatureKeyPair } from '@/core/crypto/pqc';
 import { cryptoRandom } from './random';
 import { deleteSecureItem, getSecureItem, setSecureItem } from './secure-store';
 
@@ -25,6 +25,13 @@ export interface CachedServerKeys {
   kemPublicKeyB64: string;
   sigPublicKeyB64: string;
   fetchedAt: string;
+  /**
+   * Which server key version `kemPublicKeyB64` is. Optional: a cache written by
+   * an older install has no id, and the client then derives it from the key.
+   * Without it a rotated backend cannot be told apart from a stale cache.
+   */
+  keyId?: string;
+  keyEpoch?: number;
 }
 
 export interface Identity {
