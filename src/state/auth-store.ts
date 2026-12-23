@@ -14,8 +14,11 @@ import {
   type AuthResponse,
 } from '@/services/backend';
 import { clearIdentity, loadOrCreateIdentity } from '@/services/identity-keys';
+import { clearIncidentLog } from '@/services/incident-log';
+import { clearAllPendingIncidents } from '@/services/incident-queue';
 import { clearSession, loadSession, saveSession } from '@/services/session';
 import { useContactsStore } from './contacts-store';
+import { useSyncStore } from './sync-store';
 
 export type AuthStatus = 'loading' | 'signedOut' | 'signedIn';
 
@@ -111,6 +114,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // Keep PQ identity across logouts on the same device? Safer to drop it.
     await clearIdentity();
     useContactsStore.getState().reset();
+    // Emergency history is personal: a second account on the same handset must
+    // not inherit the previous user's incident timeline or unfinished alerts.
+    // Unsynced events are dropped with it — signing out while offline discards
+    // the mirror backlog, which is the deliberate trade for not leaking it.
+    await clearIncidentLog();
+    await clearAllPendingIncidents();
+    // The sync indicator must not keep showing the previous account's backlog.
+    useSyncStore.getState().reset();
     set({ status: 'signedOut', token: null, user: null, error: null, busy: false });
   },
 

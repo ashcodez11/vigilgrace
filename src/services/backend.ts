@@ -4,12 +4,12 @@
 
 import type { SealedEnvelope } from '@/core/crypto/envelope';
 import type {
-  AlertDeliveryReport,
-  EmergencyContact,
-  EvidenceMetadata,
-  UserProfile,
+    AlertDeliveryReport,
+    EmergencyContact,
+    EvidenceMetadata,
+    UserProfile,
 } from '@/core/types';
-import { apiFetch, ApiError } from './api';
+import { ApiError, apiFetch } from './api';
 
 export interface ServerCryptoInfo {
   kemPublicKeyB64: string;
@@ -20,6 +20,16 @@ export interface ServerCryptoInfo {
     aead: string;
     hash: string;
   };
+  /**
+   * Identifier of the KEM public key above (v2 envelopes name the key they are
+   * sealed to). Optional because a pre-v2 backend does not publish it; the client
+   * then derives the id from the key itself so the wire format stays valid.
+   */
+  keyId?: string;
+  keyEpoch?: number;
+  keyRotatedAt?: string;
+  /** How long the server keeps retired keys usable, as advertised by /crypto/server-keys. */
+  keyRetentionMs?: number;
 }
 
 export interface AuthResponse {
@@ -81,6 +91,17 @@ export function deleteContact(token: string, id: string): Promise<{ ok: true }> 
   return apiFetch(`/contacts/${id}`, { method: 'DELETE', token });
 }
 
+/**
+ * Persist the escalation order. The backend refuses a partial list, so the
+ * response is the authoritative new order.
+ */
+export function reorderContacts(
+  token: string,
+  order: string[],
+): Promise<{ contacts: EmergencyContact[] }> {
+  return apiFetch('/contacts/reorder', { method: 'POST', token, body: { order } });
+}
+
 export interface SendVerifyResponse {
   delivery: 'mock' | 'twilio' | 'webhook' | 'unknown';
   /** Only returned when the backend runs in mock/dev mode. */
@@ -98,8 +119,17 @@ export function verifyContact(token: string, id: string, code: string): Promise<
 export function submitAlertEnvelope(
   token: string,
   envelope: SealedEnvelope,
-): Promise<{ accepted: true; report: AlertDeliveryReport; duplicate: boolean }> {
-  return apiFetch('/alerts', { method: 'POST', token, body: { envelope } });
+): Promise<{ accepted: true; report: AlertDeliveryReport; duplicate: boolean; retried?: boolean }> {
+  // The server messages every verified contact before answering, so this one
+  // gets a longer ceiling than ordinary calls — but a ceiling all the same. An
+  // unbounded request used to leave the SOS screen on "Sending…" with no way
+  // to retry while a socket hung.
+  return apiFetch('/alerts', {
+    method: 'POST',
+    token,
+    body: { envelope },
+    timeoutMs: 20_000,
+  });
 }
 
 export interface AlertSummary {
@@ -121,6 +151,27 @@ export function fetchAlert(token: string, id: string): Promise<{ report: AlertDe
   return apiFetch(`/alerts/${id}`, { token });
 }
 
+export interface AlertDeleteResult {
+  ok: true;
+  deleted: boolean | number;
+  cancelledRetries?: number;
+  note: string;
+}
+
+/**
+ * Delete one stored alert from the server. Cancels pending retries; messages
+ * already handed to a delivery provider cannot be recalled (the `note` field
+ * carries that explicitly — surface it to the user, do not say "fully gone").
+ */
+export function deleteAlert(token: string, id: string): Promise<AlertDeleteResult> {
+  return apiFetch(`/alerts/${id}`, { method: 'DELETE', token });
+}
+
+/** Delete the caller's entire server-side alert history. On-device records are untouched. */
+export function clearAlertHistory(token: string): Promise<AlertDeleteResult> {
+  return apiFetch('/alerts', { method: 'DELETE', token });
+}
+
 /** Attach evidence METADATA (hashes) to an accepted alert. Audio bytes stay on-device. */
 export function attachEvidence(
   token: string,
@@ -130,8 +181,64 @@ export function attachEvidence(
   return apiFetch(`/alerts/${alertId}/evidence`, { method: 'POST', token, body: { records } });
 }
 
-export function healthCheck(): Promise<{ ok: boolean; name: string; version: string }> {
+export function healthCheck(): Promise<{
+  ok: boolean;
+  name: string;
+  version: string;
+  /** Configuration state only — never a credential. */
+  smsProvider?: 'mock' | 'twilio' | 'webhook' | 'textbee' | 'unknown';
+  /**
+   * Which channels this deployment can actually attempt. `null` means the
+   * channel is not configured, so the UI must not present it as available.
+   */
+  channels?: Record<'sms' | 'webhook' | 'push' | 'call', string | null>;
+  envelopeVersion?: number;
+}> {
   return apiFetch('/health');
+}
+
+/**
+ * Per-channel queue status for one alert (server `DeliveryState` vocabulary).
+ * The app shows these instead of inventing its own delivery story.
+ */
+export interface DeliveryJobStatus {
+  jobId: string;
+  alertId: string;
+  contactId: string;
+  contactName: string;
+  channel: 'sms' | 'webhook' | 'push' | 'call';
+  state: string;
+  attempts: number;
+  detail: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  nextAttemptAt: number | null;
+}
+
+export interface DeliveryStatusResponse {
+  alertId: string;
+  status: string;
+  deliveryMode: string;
+  channels: Record<'sms' | 'webhook' | 'push' | 'call', string | null>;
+  jobs: DeliveryJobStatus[];
+}
+
+/** Ask the server what its queue actually did — the only delivery truth. */
+export function getDeliveryStatus(token: string, alertId: string): Promise<DeliveryStatusResponse> {
+  return apiFetch(`/delivery/status?alertId=${encodeURIComponent(alertId)}`, { token });
+}
+
+/**
+ * Re-queue the parts of an alert that never reached a provider. Contacts already
+ * reached are untouched, so a retry can never send someone the same emergency
+ * twice.
+ */
+export function retryDelivery(
+  token: string,
+  alertId: string,
+): Promise<{ accepted: true; report: AlertDeliveryReport }> {
+  return apiFetch('/delivery/retry', { method: 'POST', token, body: { alertId }, timeoutMs: 20_000 });
 }
 
 export { ApiError };

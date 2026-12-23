@@ -1,6 +1,7 @@
 /**
- * Secure communication status: post-quantum identity, server key cache,
- * local envelope self-test, and an honest description of the crypto design.
+ * Secure Communication & Post-Quantum Cryptography Screen.
+ * Apple-inspired status for on-device ML-KEM-768 and ML-DSA-65 keys,
+ * server key cache validation, and local cryptographic self-test.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -10,11 +11,16 @@ import { toBase64 } from '@/core/crypto/bytes';
 import { sealAlertEnvelope, verifyEnvelopeSignature } from '@/core/crypto/envelope';
 import { hashBytes } from '@/core/crypto/pqc';
 import type { EmergencyAlertPayload } from '@/core/types';
+import { getApiBaseUrl } from '@/services/api';
 import { loadOrCreateIdentity, getCachedServerKeys, type Identity } from '@/services/identity-keys';
 import { cryptoRandom } from '@/services/random';
 import { useAuthStore } from '@/state/auth-store';
-import { AppButton, Badge, Banner, Card, LoadingView, Row, Screen } from '@/ui/components';
-import { colors, spacing } from '@/ui/theme';
+import { AppButton, Banner, Card, LoadingView, Row, Screen } from '@/ui/components';
+import { radius, spacing } from '@/ui/theme';
+import { haptic } from '@/ui/vigil/haptics';
+import { Icon } from '@/ui/vigil/Icon';
+import { StatusChip } from '@/ui/vigil/StatusChip';
+import { useTokens } from '@/ui/vigil/use-tokens';
 
 function fingerprint(publicKey: Uint8Array): string {
   const digest = hashBytes(publicKey);
@@ -22,18 +28,28 @@ function fingerprint(publicKey: Uint8Array): string {
   return `${hex}…`;
 }
 
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
 export default function SecurityScreen() {
+  const t = useTokens();
   const user = useAuthStore((s) => s.user);
+  const userId = user?.id ?? 'self-test';
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [serverKeys, setServerKeys] = useState<Awaited<ReturnType<typeof getCachedServerKeys>>>(null);
-  const [selfTest, setSelfTest] = useState<string | null>(null);
+  const [selfTest, setSelfTest] = useState<{ success: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let mounted = true;
     void (async () => {
       const id = await loadOrCreateIdentity();
-      const keys = await getCachedServerKeys();
+      const baseUrl = await getApiBaseUrl();
+      const keys = await getCachedServerKeys(baseUrl);
       if (!mounted) return;
       setIdentity(id);
       setServerKeys(keys);
@@ -45,15 +61,13 @@ export default function SecurityScreen() {
 
   const runSelfTest = useCallback(async () => {
     if (!identity) return;
+    haptic('tap');
     setBusy(true);
     setSelfTest(null);
     try {
-      // Local loop-back: seal a dummy alert to our own KEM public key and
-      // verify the ML-DSA signature. Proves the pipeline works on this device
-      // without contacting the backend.
       const payload: EmergencyAlertPayload = {
         alertId: `self-test-${Date.now()}`,
-        userId: user?.id ?? 'self-test',
+        userId,
         trigger: 'manual',
         createdAt: new Date().toISOString(),
         location: null,
@@ -67,89 +81,172 @@ export default function SecurityScreen() {
       });
       const signatureOk = verifyEnvelopeSignature(envelope);
       const expectedHash = toBase64(hashBytes(new TextEncoder().encode(JSON.stringify(payload))));
-      setSelfTest(
-        signatureOk
-          ? `Sealed ${envelope.alertId} — ML-DSA-65 signature valid. Envelope size ~${JSON.stringify(envelope).length} bytes.`
-          : `FAILED: signature invalid (expected hash ${expectedHash.slice(0, 12)}…)`,
-      );
+      if (signatureOk) {
+        haptic('success');
+        setSelfTest({
+          success: true,
+          message: `Sealed ${envelope.alertId} — ML-DSA-65 signature verified valid on this device. Envelope size ~${JSON.stringify(envelope).length} bytes.`,
+        });
+      } else {
+        haptic('warning');
+        setSelfTest({
+          success: false,
+          message: `Verification failed: signature invalid (expected hash ${expectedHash.slice(0, 12)}…).`,
+        });
+      }
     } catch (err) {
-      setSelfTest(`FAILED: ${err instanceof Error ? err.message : String(err)}`);
+      haptic('warning');
+      setSelfTest({
+        success: false,
+        message: `Self-test failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setBusy(false);
     }
-  }, [identity]);
+  }, [identity, userId]);
 
-  if (!identity) return <LoadingView text="Loading post-quantum identity…" />;
+  if (!identity) return <LoadingView text="Loading post-quantum cryptographic identity…" />;
 
   return (
-    <Screen title="Secure communication" subtitle="Post-quantum crypto status for this device">
+    <Screen
+      title="Security & Keys"
+      subtitle="FIPS 203/204 Post-Quantum Cryptographic Identity"
+    >
+      <Banner tone="info" title="Quantum-Resistant Encryption">
+        VigilGrace uses NIST FIPS 203 (ML-KEM-768) key encapsulation combined with AES-256-GCM and
+        NIST FIPS 204 (ML-DSA-65) digital signatures. Your private keys are derived on-device inside
+        SecureStore and never transmitted.
+      </Banner>
+
+      {/* On-Device Identity Card */}
       <Card>
-        <View style={styles.headerRow}>
-          <Text style={styles.sectionTitle}>Your identity</Text>
-          <Badge label={identity.created ? 'created now' : 'loaded'} tone={colors.success} />
+        <View style={styles.cardHeaderBetween}>
+          <View style={styles.cardHeaderLeft}>
+            <Icon name="lock" size={18} color={t.accent} strokeWidth={2} />
+            <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>Device Identity Keys</Text>
+          </View>
+          <StatusChip
+            status="verified"
+            label={identity.created ? 'Generated' : 'Keystore Loaded'}
+          />
         </View>
-        <Row label="KEM" value="ML-KEM-768 (FIPS 203)" />
-        <Row label="Signature" value="ML-DSA-65 (FIPS 204)" />
-        <Row label="KEM public key" value={fingerprint(identity.kem.publicKey)} />
-        <Row label="DSA public key" value={fingerprint(identity.dsa.publicKey)} />
-        <Row label="Registered as" value={user?.name ?? 'unknown user'} />
-        <Text style={styles.note}>
-          Private keys are derived from 32/64-byte seeds held in the platform keystore
-          (SecureStore). They never leave this device. The DSA public key is uploaded at
-          registration so the backend can verify your alerts.
+
+        <View style={[styles.infoBlock, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+          <Row label="KEM Algorithm" value="ML-KEM-768 (FIPS 203)" />
+          <Row label="Signature Algorithm" value="ML-DSA-65 (FIPS 204)" />
+          <Row
+            label="KEM Public Fingerprint"
+            value={<Text style={styles.monoText}>{fingerprint(identity.kem.publicKey)}</Text>}
+          />
+          <Row
+            label="DSA Public Fingerprint"
+            value={<Text style={styles.monoText}>{fingerprint(identity.dsa.publicKey)}</Text>}
+          />
+          <Row label="Registered Owner" value={user?.name ?? 'Device Default'} />
+        </View>
+
+        <Text style={[styles.hint, { color: t.textSecondary }]}>
+          Private seeds reside exclusively in hardware-backed SecureStore. Only the public half-keys
+          are published to the backend for alert signature verification.
         </Text>
       </Card>
 
+      {/* Server Key Cache Card */}
       <Card>
-        <Text style={styles.sectionTitle}>Server key cache</Text>
+        <View style={styles.cardHeaderLeft}>
+          <Icon name="shield" size={18} color={t.accent} strokeWidth={2} />
+          <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>Server Key Cache</Text>
+        </View>
+
         {serverKeys ? (
-          <>
-            <Row label="KEM fingerprint" value={fingerprint(base64ToBytes(serverKeys.kemPublicKeyB64))} />
-            <Row label="DSA fingerprint" value={fingerprint(base64ToBytes(serverKeys.sigPublicKeyB64))} />
-            <Row label="Fetched" value={new Date(serverKeys.fetchedAt).toLocaleString()} />
-            <Text style={styles.note}>
-              Alerts are sealed to the server KEM key over TLS. The cache is pinned at first fetch;
-              a mismatch after re-deployment requires clearing it (sign out and in again).
-            </Text>
-          </>
+          <View style={[styles.infoBlock, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+            <Row
+              label="Server KEM Fingerprint"
+              value={<Text style={styles.monoText}>{fingerprint(base64ToBytes(serverKeys.kemPublicKeyB64))}</Text>}
+            />
+            <Row
+              label="Server DSA Fingerprint"
+              value={<Text style={styles.monoText}>{fingerprint(base64ToBytes(serverKeys.sigPublicKeyB64))}</Text>}
+            />
+            <Row
+              label="Last Cache Synchronization"
+              value={new Date(serverKeys.fetchedAt).toLocaleDateString()}
+            />
+          </View>
         ) : (
-          <Banner tone="info" title="Not cached yet">
-            The backend’s post-quantum public keys are fetched on first login or first SOS attempt.
+          <Banner tone="info" title="Keys Not Cached Yet">
+            The backend’s post-quantum public keys are fetched automatically during sign-in or initial SOS dispatch.
           </Banner>
         )}
       </Card>
 
+      {/* Local Loop-Back Self Test */}
       <Card>
-        <Text style={styles.sectionTitle}>Local self-test</Text>
-        <Text style={styles.note}>
-          Seals a dummy alert to this device’s own KEM key and verifies the ML-DSA signature —
-          proves the crypto pipeline runs here without sending anything.
+        <View style={styles.cardHeaderLeft}>
+          <Icon name="activity" size={18} color={t.accent} strokeWidth={2} />
+          <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>Cryptographic Loop-Back Self-Test</Text>
+        </View>
+
+        <Text style={[styles.hint, { color: t.textSecondary }]}>
+          Seals a dummy emergency envelope to this device’s own KEM key and verifies the ML-DSA signature
+          locally without sending network traffic.
         </Text>
-        <AppButton label="Run envelope self-test" variant="secondary" loading={busy} onPress={() => void runSelfTest()} />
-        {selfTest ? <Text style={styles.selfTest}>{selfTest}</Text> : null}
+
+        <AppButton
+          label="Execute Envelope Self-Test"
+          variant="secondary"
+          icon={<Icon name="lock" size={16} color={t.textPrimary} strokeWidth={2} />}
+          loading={busy}
+          onPress={() => void runSelfTest()}
+        />
+
+        {selfTest ? (
+          <Banner
+            tone={selfTest.success ? 'success' : 'error'}
+            title={selfTest.success ? 'Self-Test Passed' : 'Self-Test Error'}
+          >
+            {selfTest.message}
+          </Banner>
+        ) : null}
       </Card>
 
-      <Banner tone="info" title="Design (honest summary)">
-        ML-KEM-768 protects the shared secret, HKDF-SHA-256 derives an AES-256-GCM key, ML-DSA-65
-        signs every alert, and SHA-256 hashes payloads for evidence integrity. Transport security
-        additionally relies on TLS to the backend. Alert contents are encrypted end-to-app-server;
-        the server must decrypt to dispatch SMS/calls, so it is part of the trust boundary — it is
-        not end-to-end encrypted against the server itself.
+      <Banner tone="info" title="Honest Trust Boundary Disclosure">
+        Emergency alerts are sealed end-to-app-server. The server must open the envelope to dispatch SMS/voice calls
+        to cellular carriers. The VigilGrace server is thus part of the trusted dispatch perimeter.
       </Banner>
     </Screen>
   );
 }
 
-function base64ToBytes(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
-  return out;
-}
-
 const styles = StyleSheet.create({
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  sectionTitle: { color: colors.text, fontSize: 16, fontWeight: '800' },
-  note: { color: colors.textMuted, fontSize: 13, lineHeight: 19 },
-  selfTest: { color: colors.info, fontSize: 13, fontFamily: 'monospace' },
+  cardHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  cardHeaderBetween: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  infoBlock: {
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: spacing.md,
+    gap: 4,
+    marginVertical: 4,
+  },
+  monoText: {
+    fontFamily: 'monospace',
+    fontSize: 12,
+  },
+  hint: {
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
 });

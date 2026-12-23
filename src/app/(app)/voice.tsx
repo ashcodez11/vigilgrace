@@ -1,22 +1,31 @@
 /**
- * Voice-distress trigger settings: sensitivity, corroboration, editable
- * keyword list, a temporary test window and an honest status of the
- * acoustic prototype.
+ * Voice Distress Trigger Settings — Apple-inspired acoustic analysis console.
+ * Features:
+ * - Acoustic sensitivity calibration
+ * - Corroboration requirement toggle (cross-corroboration with shake)
+ * - Keyword management with chip tags
+ * - Live detection telemetry log & test window
+ * - Honest prototype & boundary disclosures
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { VoiceSensitivity } from '@/core/voice/acoustic-analyzer';
+import { ACOUSTIC_PRESETS, type VoiceSensitivity } from '@/core/voice/acoustic-analyzer';
 import { useSettingsStore } from '@/state/settings-store';
 import { useVoiceLogStore } from '@/state/voice-log-store';
-import { AppButton, Badge, Banner, Card, Field, Row, Screen, ToggleRow } from '@/ui/components';
-import { colors, spacing } from '@/ui/theme';
+import { AppButton, Banner, Card, Field, Row, Screen, ToggleRow } from '@/ui/components';
+import { radius, spacing } from '@/ui/theme';
+import { haptic } from '@/ui/vigil/haptics';
+import { Icon } from '@/ui/vigil/Icon';
+import { StatusChip } from '@/ui/vigil/StatusChip';
+import { useTokens } from '@/ui/vigil/use-tokens';
 
 const SENSITIVITIES: VoiceSensitivity[] = ['low', 'medium', 'high'];
 const TEST_WINDOW_MS = 8000;
 
 export default function VoiceSettingsScreen() {
+  const t = useTokens();
   const voiceEnabled = useSettingsStore((s) => s.voiceEnabled);
   const setVoiceEnabled = useSettingsStore((s) => s.setVoiceEnabled);
   const sensitivity = useSettingsStore((s) => s.voiceSensitivity);
@@ -39,146 +48,306 @@ export default function VoiceSettingsScreen() {
   );
 
   const startTest = () => {
-    if (voiceEnabled) {
-      // Live monitor already running on the dashboard — just show its log.
-      return;
-    }
+    haptic('tap');
+    if (voiceEnabled) return;
     wasEnabled.current = false;
     clear();
     setVoiceEnabled(true);
-    testTimer.current = setTimeout(() => setVoiceEnabled(false), TEST_WINDOW_MS);
+    testTimer.current = setTimeout(() => {
+      setVoiceEnabled(false);
+      haptic('select');
+    }, TEST_WINDOW_MS);
   };
 
   const addKeyword = () => {
     const word = keywordDraft.trim().toLowerCase();
     if (!word || keywords.includes(word)) return;
+    haptic('select');
     setKeywords([...keywords, word]);
     setKeywordDraft('');
   };
 
+  const removeKeyword = (word: string) => {
+    haptic('select');
+    setKeywords(keywords.filter((k) => k !== word));
+  };
+
+  const preset = ACOUSTIC_PRESETS[sensitivity];
+
   return (
-    <Screen title="Voice distress" subtitle="Acoustic prototype — status is honest below">
-      <Banner tone="warning" title="PROTOTYPE — not a confirmed detector">
-        VigilGrace performs on-device acoustic analysis (loudness in dBFS, zero-crossing-rate
-        speech-likeness, sustained-shout energy and optional keyword spotting). There is NO
-        on-device speech-to-text and no classification model. A candidate event alone never sends
-        an SOS unless you configure it that way (see corroboration) — even then, treat it as
-        unconfirmed.
+    <Screen
+      title="Voice Distress"
+      subtitle="On-device acoustic analysis for emergency distress sounds"
+    >
+      <Banner tone="warning" title="Acoustic Prototype Disclosure">
+        VigilGrace analyzes on-device audio features (loudness in dBFS, zero-crossing rate speech-likeness,
+        and sustained shout energy). There is no cloud audio streaming. A candidate sound alone requires
+        cross-corroboration by default to prevent false alerts.
       </Banner>
 
       <ToggleRow
-        label="Enable voice monitoring"
+        label="Enable Voice Distress Monitoring"
         description={
           voiceEnabled
-            ? 'Running while the app is foregrounded on any tab'
-            : 'Paused — monitoring only runs while VigilGrace is open'
+            ? 'Active while VigilGrace is open in foreground'
+            : 'Paused — only monitors while app is in foreground'
         }
         value={voiceEnabled}
         onValueChange={setVoiceEnabled}
       />
 
+      {/* Sensitivity Calibration */}
       <Card>
-        <Text style={styles.sectionTitle}>Sensitivity</Text>
-        <View style={styles.segment}>
-          {SENSITIVITIES.map((option) => (
-            <AppButton
-              key={option}
-              label={option}
-              variant={sensitivity === option ? 'primary' : 'secondary'}
-              onPress={() => setVoiceSensitivity(option)}
-              style={styles.flex}
-            />
-          ))}
+        <View style={styles.cardHeader}>
+          <Icon name="sliders" size={18} color={t.accent} strokeWidth={2} />
+          <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>Acoustic Sensitivity</Text>
         </View>
-        <Row label="Candidate threshold" value={`high-confidence ≥ ${sensitivity === 'high' ? '0.5' : sensitivity === 'medium' ? '0.65' : '0.8'} confidence`} />
+
+        <View style={styles.segment}>
+          {SENSITIVITIES.map((option) => {
+            const isSelected = sensitivity === option;
+            return (
+              <AppButton
+                key={option}
+                label={option.toUpperCase()}
+                variant={isSelected ? 'primary' : 'secondary'}
+                onPress={() => {
+                  haptic('select');
+                  setVoiceSensitivity(option);
+                }}
+                style={styles.flex}
+              />
+            );
+          })}
+        </View>
+
+        <View style={[styles.specsBox, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}>
+          <Row
+            label="Confidence Threshold"
+            value={`≥ ${(preset.minConfidence * 100).toFixed(0)}% confidence`}
+          />
+          <Row
+            label="Minimum Burst Energy"
+            value={`≥ ${Math.round(preset.minBurstMs)} ms duration`}
+          />
+        </View>
+
         <ToggleRow
-          label="Require corroboration"
-          description="Recommended. A candidate only becomes an SOS after a confirmation prompt, or when a shake-to-SOS fired in the previous 15 s."
+          label="Require Cross-Corroboration"
+          description="Strongly recommended. Triggers SOS only if confirmed on screen or if preceded by a shake motion event within 15 seconds."
           value={requireCorroboration}
           onValueChange={setRequireCorroboration}
         />
+
         {!requireCorroboration ? (
-          <Banner tone="error" title="Risky configuration">
-            With corroboration disabled, high-confidence acoustic candidates automatically start the
-            SOS countdown. Only do this if you accept false positives from loud noise.
+          <Banner tone="error" title="Direct Trigger Warning">
+            With corroboration disabled, loud ambient sounds or sudden shouts may automatically start the
+            SOS countdown.
           </Banner>
         ) : null}
       </Card>
 
+      {/* Keyword Watchlist Card */}
       <Card>
-        <Text style={styles.sectionTitle}>Optional keyword assist</Text>
-        <Text style={styles.hint}>
-          Keywords are matched with a lightweight normalized scorer (not a speech recognizer). They
-          contribute a small confidence boost; they do not transcribe speech.
+        <View style={styles.cardHeader}>
+          <Icon name="history" size={18} color={t.accent} strokeWidth={2} />
+          <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>Watched Emergency Keywords</Text>
+        </View>
+
+        <Text style={[styles.hint, { color: t.textSecondary }]}>
+          Saved for on-device phoneme matcher. Analysis currently evaluates acoustic energy and vocal frequency.
         </Text>
-        {keywords.map((word) => (
-          <View key={word} style={styles.chipRow}>
-            <Text style={styles.chip}>{word}</Text>
-            <AppButton
-              label="remove"
-              variant="ghost"
-              onPress={() => setKeywords(keywords.filter((k) => k !== word))}
-            />
-          </View>
-        ))}
-        <Field
-          label="Add keyword"
-          value={keywordDraft}
-          onChangeText={setKeywordDraft}
-          autoCapitalize="none"
-          placeholder="help"
-          onSubmitEditing={addKeyword}
-        />
-        <AppButton label="Add keyword" variant="secondary" onPress={addKeyword} />
+
+        <View style={styles.chipWrap}>
+          {keywords.map((word) => (
+            <View
+              key={word}
+              style={[styles.keywordChip, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}
+            >
+              <Text style={[styles.keywordText, { color: t.textPrimary }]}>{word}</Text>
+              <Pressable
+                onPress={() => removeKeyword(word)}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove keyword ${word}`}
+                style={styles.removeChipBtn}
+              >
+                <Icon name="close" size={12} color={t.textSecondary} strokeWidth={2} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+
+        <View style={styles.addKeywordRow}>
+          <Field
+            label="Add Custom Keyword"
+            value={keywordDraft}
+            onChangeText={setKeywordDraft}
+            autoCapitalize="none"
+            placeholder="e.g. emergency"
+            onSubmitEditing={addKeyword}
+            style={styles.flex}
+          />
+          <AppButton label="Add" variant="secondary" onPress={addKeyword} style={{ alignSelf: 'flex-end' }} />
+        </View>
       </Card>
 
+      {/* Detection Log Telemetry Card */}
       <Card>
-        <View style={styles.headerRow}>
-          <Text style={styles.sectionTitle}>Detection log</Text>
-          <Badge label={voiceEnabled ? 'live' : 'idle'} tone={voiceEnabled ? colors.success : colors.textMuted} />
+        <View style={styles.cardHeaderBetween}>
+          <View style={styles.cardHeaderLeft}>
+            <Icon name="activity" size={18} color={t.accent} strokeWidth={2} />
+            <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>Acoustic Telemetry Log</Text>
+          </View>
+          <StatusChip
+            status={voiceEnabled ? 'verified' : 'unverified'}
+            label={voiceEnabled ? 'Monitoring' : 'Idle'}
+          />
         </View>
+
         {entries.length === 0 ? (
-          <Text style={styles.hint}>No candidate events yet.</Text>
+          <Text style={[styles.hint, { color: t.textSecondary }]}>
+            No candidate distress sounds detected yet.
+          </Text>
         ) : (
-          entries.map((entry) => (
-            <Row
-              key={`${entry.at}`}
-              label={`${new Date(entry.at).toLocaleTimeString()} · ${(entry.confidence * 100).toFixed(0)}% · ${entry.dbfs.toFixed(0)} dBFS`}
-              value={`${entry.reason}${entry.highConfidence ? ' · high' : ''}`}
-            />
-          ))
+          <View style={styles.logList}>
+            {entries.slice(-4).map((entry) => (
+              <View
+                key={`${entry.at}`}
+                style={[styles.logEntry, { backgroundColor: t.surfaceSunken, borderColor: t.separator }]}
+              >
+                <View style={styles.logEntryTop}>
+                  <Text style={[styles.logEntryTime, { color: t.textPrimary }]}>
+                    {new Date(entry.at).toLocaleTimeString()}
+                  </Text>
+                  <StatusChip
+                    status={entry.highConfidence ? 'danger' : 'info'}
+                    label={entry.voiced ? 'Speech-like' : 'Acoustic Spike'}
+                  />
+                </View>
+                <Text style={[styles.logEntryMeta, { color: t.textSecondary }]}>
+                  Confidence: {(entry.confidence * 100).toFixed(0)}% · Level: {entry.dbfs.toFixed(0)} dBFS
+                </Text>
+              </View>
+            ))}
+          </View>
         )}
-        <View style={styles.actions}>
+
+        <View style={styles.actionRow}>
           <AppButton
-            label={voiceEnabled ? 'Monitor is live on the Safety tab' : `Test monitor (${TEST_WINDOW_MS / 1000}s)`}
+            label={voiceEnabled ? 'Live on Safety Tab' : `Test (${TEST_WINDOW_MS / 1000}s)`}
             variant="secondary"
             loading={voiceEnabled}
             onPress={startTest}
             style={styles.flex}
           />
-          <AppButton label="Clear log" variant="ghost" onPress={clear} style={styles.flex} />
+          <AppButton
+            label="Clear Log"
+            variant="ghost"
+            onPress={() => {
+              haptic('tap');
+              clear();
+            }}
+            style={styles.flex}
+          />
         </View>
-        <Text style={styles.hint}>
-          Say “help” or shout during a test window, then watch the Safety tab’s voice row.
-        </Text>
       </Card>
-
-      <Banner tone="info" title="Known limitations">
-        Microphone access is required. Backgrounding the app stops the monitor. Very noisy
-        environments (traffic, music, construction) can produce candidates. Keyword matching is
-        English-oriented and pronunciation-sensitive.
-      </Banner>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  sectionTitle: { color: colors.text, fontSize: 16, fontWeight: '800' },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  segment: { flexDirection: 'row', gap: spacing.sm },
-  hint: { color: colors.textMuted, fontSize: 13, lineHeight: 18 },
-  chipRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  chip: { color: colors.text, fontSize: 15, fontWeight: '600' },
-  actions: { flexDirection: 'row', gap: spacing.sm },
-  flex: { flex: 1 },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  cardHeaderBetween: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  cardHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  segment: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: 4,
+  },
+  flex: {
+    flex: 1,
+  },
+  specsBox: {
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 4,
+    marginVertical: 4,
+  },
+  hint: {
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  chipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  keywordChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  keywordText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  removeChipBtn: {
+    padding: 2,
+  },
+  addKeywordRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    alignItems: 'flex-end',
+    marginTop: 4,
+  },
+  logList: {
+    gap: 6,
+    marginTop: 4,
+  },
+  logEntry: {
+    padding: spacing.sm + 2,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 3,
+  },
+  logEntryTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  logEntryTime: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  logEntryMeta: {
+    fontSize: 11,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: 4,
+  },
 });

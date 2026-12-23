@@ -24,6 +24,20 @@ export async function loadSession(): Promise<{ token: string; user: UserProfile 
   }
 }
 
+/**
+ * Bearer token for a service call, or null when this device is signed out.
+ *
+ * Services (map search, routing, place discovery) used to call the backend with
+ * no Authorization header at all, so every request from a signed-in user was
+ * answered `401 Sign in to use map search and routing` — the app then showed
+ * "sign in" to someone who already was. Reading the token from the same
+ * SecureStore record the auth store writes means there is exactly one source of
+ * truth, and a restored session needs no extra wiring at startup.
+ */
+export async function getSessionToken(): Promise<string | null> {
+  return (await loadSession())?.token ?? null;
+}
+
 export async function clearSession(): Promise<void> {
   await deleteSecureItem(TOKEN_KEY);
   await deleteSecureItem(USER_KEY);

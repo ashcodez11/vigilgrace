@@ -20,6 +20,20 @@ function loadLocalConfig(): LocalConfig {
   return {};
 }
 
+/**
+ * Extra LAN addresses to allow plain HTTP to in a release APK.
+ *
+ * Android's network security config has no CIDR support, so each development
+ * machine address must be listed literally. Kept out of app.config.ts so this
+ * file does not pin one developer's LAN IP. See plugins/with-dev-network-security-config.js.
+ */
+function devCleartextHosts(): string[] {
+  return (process.env.EXPO_PUBLIC_DEV_CLEARTEXT_HOSTS ?? '')
+    .split(',')
+    .map((host) => host.trim())
+    .filter(Boolean);
+}
+
 function loadEnvContacts(): LocalContactSeed[] | undefined {
   const raw = process.env.EXPO_PUBLIC_INITIAL_CONTACTS;
   if (!raw) return undefined;
@@ -49,13 +63,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     icon: './assets/images/icon.png',
     scheme: 'vigilgrace',
     userInterfaceStyle: 'automatic',
-    newArchEnabled: true,
     ios: {
       supportsTablet: false,
       bundleIdentifier: 'com.vigilgrace.safety',
       infoPlist: {
-        NSBluetoothAlwaysUsageDescription:
-          'VigilGrace uses Bluetooth to connect to your safety pendant.',
         NSMotionUsageDescription:
           'VigilGrace uses motion sensors for the optional shake-to-SOS trigger.',
         NSLocationWhenInUseUsageDescription:
@@ -79,8 +90,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         'RECORD_AUDIO',
         'POST_NOTIFICATIONS',
         'VIBRATE',
-        'BLUETOOTH_SCAN',
-        'BLUETOOTH_CONNECT',
       ],
     },
     web: {
@@ -90,6 +99,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     plugins: [
       'expo-router',
       'expo-secure-store',
+      // Native MapLibre SDK (Android/iOS). Requires a development build: the
+      // module is not part of Expo Go, and the app says so instead of showing a
+      // blank map there.
+      '@maplibre/maplibre-react-native',
+      './plugins/with-dev-network-security-config',
       [
         'expo-location',
         {
@@ -111,7 +125,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           color: '#B3261E',
         },
       ],
-      'react-native-ble-plx',
       [
         'expo-splash-screen',
         {
@@ -128,11 +141,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     extra: {
       apiBaseUrl,
       initialContacts,
+      devCleartextHosts: devCleartextHosts(),
       router: {
         origin: false,
       },
       eas: {
-        projectId: process.env.EAS_PROJECT_ID ?? undefined,
+        projectId: process.env.EAS_PROJECT_ID ?? '1fa56664-0cf2-4ff6-85ef-7aa798ad1cc9',
       },
     },
   };
